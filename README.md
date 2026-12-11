@@ -31,7 +31,6 @@ Configuración personalizada de **Neovim** basada en la distribución moderna y 
         ├── lualine.lua      # Barra de estado estilo píldora con indicadores de AGY, Kiro y Spring
         ├── octo.lua         # Gestión de Issues, PRs y Notificaciones de GitHub
         ├── python.lua       # Ecosistema Python (basedpyright, ruff, debugpy, pytest, neogen)
-        ├── render-markdown.lua # Renderizado enriquecido de Markdown en el búfer
         ├── rust.lua         # Ecosistema Rust (rustaceanvim, crates.nvim, codelldb, neotest y blindajes)
         ├── smear-cursor.lua # Animaciones del cursor (deshabilitadas en Kitty)
         ├── snacks.lua       # Configuración centralizada de Snacks (Dashboard, Explorer y Picker)
@@ -181,11 +180,10 @@ Integración independiente de Antigravity. Usa una terminal flotante propia (`co
 | `<leader>ts` / `<leader>to` | Normal | Panel resumen de tests / ver salida del test |
 | `<leader>rf` / `<leader>rx` | Visual | Extraer función / extraer variable (`refactoring.nvim`) |
 
-### 🎨 Interfaz, Breadcrumbs y Markdown (`lua/plugins/ui.lua` & `render-markdown.lua`)
+### 🎨 Interfaz y Breadcrumbs (`lua/plugins/ui.lua`)
 | Atajo | Modo | Descripción |
 |---|---|---|
 | `<leader>ub` | Normal | Navegar interactivamente por la barra superior de *breadcrumbs* (`dropbar.nvim`) |
-| `<leader>um` | Normal | Alternar renderizado enriquecido de tablas, encabezados y bloques en Markdown |
 
 ### 🌐 Live Server (`live-server.nvim`)
 | Atajo | Modo | Descripción |
