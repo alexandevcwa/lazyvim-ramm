@@ -24,17 +24,18 @@ Configuración personalizada de **Neovim** basada en la distribución moderna y 
     └── plugins/             # Módulos y plugins personalizados
         ├── antigravity.lua  # Integración dual (flotante/split) para Antigravity CLI (agy)
         ├── auto-save.lua    # Guardado automático inteligente (auto-save.nvim)
-        ├── colorscheme.lua  # Esquema de color principal (bamboo.nvim)
+        ├── colorscheme.lua  # Esquema de color principal (bamboo.nvim — estilo multiplex)
         ├── java.lua         # Ecosistema Java & Spring Boot (JDTLS, STS4, Motor .env, DAP, Neotest, Initializr)
         ├── kiro.lua         # Integración y terminal flotante para Kiro CLI (+ indicador en Lualine)
         ├── live-server.lua  # Servidor local con recarga en vivo (live-server.nvim)
-        ├── lualine.lua      # Barra de estado con indicador asíncrono de AGY y Kiro
+        ├── lualine.lua      # Barra de estado estilo píldora con indicadores de AGY, Kiro y Spring
         ├── octo.lua         # Gestión de Issues, PRs y Notificaciones de GitHub
         ├── python.lua       # Ecosistema Python (basedpyright, ruff, debugpy, pytest, neogen)
         ├── render-markdown.lua # Renderizado enriquecido de Markdown en el búfer
         ├── rust.lua         # Ecosistema Rust (rustaceanvim, crates.nvim, codelldb, neotest y blindajes)
         ├── smear-cursor.lua # Animaciones del cursor (deshabilitadas en Kitty)
-        └── snacks.lua       # Configuración centralizada de Snacks (Dashboard, Explorer y Picker)
+        ├── snacks.lua       # Configuración centralizada de Snacks (Dashboard, Explorer y Picker)
+        └── ui.lua           # Cohesión visual (blink.cmp, noice, which-key Helix, bufferline offsets y dropbar)
 ```
 
 ---
@@ -149,6 +150,10 @@ Integración independiente de Antigravity. Usa una terminal flotante propia (`co
 | `<leader>RD` | Normal (`.rs` / `Cargo.toml`) | Abrir documentación externa en `docs.rs` |
 | `<leader>Rp` | Normal (`.rs`) | Navegar al módulo padre (`RustLsp parentModule`) |
 | `<leader>Rm` | Normal (`.rs`) | Reconstruir *proc-macros* (`RustLsp rebuildProcMacros`) |
+| `<leader>Rw` | Normal (`.rs`) | Recargar *workspace* de Cargo en `rust-analyzer` (`RustLsp reloadWorkspace`) |
+| `<leader>Rf` / `<leader>Rx` | Normal (`.rs`) | Ejecutar / Cancelar chequeo en segundo plano (`RustLsp flyCheck run/cancel`) |
+| `<leader>Rk` | Normal (`.rs`) | **⚡ Alternar en caliente modo ligero (`cargo check`) / auditoría (`cargo clippy`)** |
+| `<leader>RF` | Normal (`.rs`) | **🧩 Alternar en caliente `cargo.allFeatures` (`false` ↔ `true`)** |
 | `<leader>Rr` | Normal (`.rs` / `Cargo.toml`) | Ejecutar *runnables* de Cargo (`.rs`) / Recargar metadatos (`Cargo.toml`) |
 | `<leader>Rl` | Normal (`.rs`) | Repetir inmediatamente el último ejecutable de Cargo (`RustLsp! runnables`) |
 | `<leader>RL` | Normal (`.rs`) | Repetir inmediatamente la última sesión de depuración (`RustLsp! debuggables`) |
@@ -175,6 +180,12 @@ Integración independiente de Antigravity. Usa una terminal flotante propia (`co
 | `<leader>td` | Normal | Depurar el test más cercano con DAP |
 | `<leader>ts` / `<leader>to` | Normal | Panel resumen de tests / ver salida del test |
 | `<leader>rf` / `<leader>rx` | Visual | Extraer función / extraer variable (`refactoring.nvim`) |
+
+### 🎨 Interfaz, Breadcrumbs y Markdown (`lua/plugins/ui.lua` & `render-markdown.lua`)
+| Atajo | Modo | Descripción |
+|---|---|---|
+| `<leader>ub` | Normal | Navegar interactivamente por la barra superior de *breadcrumbs* (`dropbar.nvim`) |
+| `<leader>um` | Normal | Alternar renderizado enriquecido de tablas, encabezados y bloques en Markdown |
 
 ### 🌐 Live Server (`live-server.nvim`)
 | Atajo | Modo | Descripción |
@@ -203,8 +214,8 @@ Integración independiente de Antigravity. Usa una terminal flotante propia (`co
 ### 🔄 Autorecarga Inteligente de Búfers
 En [lua/config/autocmds.lua](file:///home/rmachicm/.config/nvim/lua/config/autocmds.lua), el autocomando `AgentAutoRead` ejecuta `checktime` al recuperar foco (`FocusGained`), salir de la terminal (`TermLeave`/`TermClose`) o al pausar el cursor (`CursorHold`). Esto asegura que cualquier cambio realizado por un agente de IA o proceso externo se refleje al instante en tu búfer sin riesgo de sobreescritura accidental.
 
-### 💾 Autoguardado No Intrusivo
-Con [lua/plugins/auto-save.lua](file:///home/rmachicm/.config/nvim/lua/plugins/auto-save.lua), los cambios se guardan automáticamente al salir del modo inserción (`InsertLeave`) o modificar texto (`TextChanged`). Utiliza `noautocmd = true` para evitar disparar formateadores pesados (como Conform) en cada tipeo, manteniendo un flujo de escritura ágil.
+### 💾 Autoguardado No Intrusivo al Cambiar de Búfer o Vista
+Con [lua/plugins/auto-save.lua](file:///home/rmachicm/.config/nvim/lua/plugins/auto-save.lua), los archivos modificados (incluido Rust) se guardan de forma automática e inmediata únicamente al cambiar de búfer (`BufLeave`), cambiar de vista/*split* (`WinLeave`), cambiar de aplicación (`FocusLost`) o cerrar/suspender Neovim (`QuitPre`, `VimSuspend`), desactivando `defer_save` para no guardar mientras escribes. Utiliza `noautocmd = true` y `lockmarks = true` para escribir silenciosamente en disco sin reformatear, sin mover el cursor ni alterar marcas al navegar entre paneles (el formateo con `conform.nvim` y `checkOnSave` se ejecutan cuando guardas explícitamente con `:w`).
 
 ### ☕ Ecosistema Profesional de Java, Spring Boot y Motor Nativo de `.env`
 En [lua/plugins/java.lua](file:///home/rmachicm/.config/nvim/lua/plugins/java.lua), se configura una suite integral para desarrollo empresarial con **Java 21+** y **Spring Boot**:
@@ -237,8 +248,12 @@ En [lua/plugins/java.lua](file:///home/rmachicm/.config/nvim/lua/plugins/java.lu
 ### 🐍 Ecosistema Python Profesional (Backend, APIs y Scripting)
 En [lua/plugins/python.lua](file:///home/rmachicm/.config/nvim/lua/plugins/python.lua) y [lua/config/options.lua](file:///home/rmachicm/.config/nvim/lua/config/options.lua), se integra **basedpyright** (tipado estático, *hover* e *inlay hints*) junto con **Ruff** (LSP para diagnósticos/acciones rápidas y `conform.nvim` para `ruff_organize_imports` + `ruff_format`). Además, `nvim-lint` activa **mypy** de forma condicional únicamente cuando el proyecto incluye configuración explícita y un ejecutable en su `.venv`, mientras que `nvim-dap-python` y `neotest-python` quedan listos para trabajar con `debugpy` y `pytest`.
 
-### 🦀 Ecosistema Rust Profesional y Blindaje Anti-Colisión
-En [lua/plugins/rust.lua](file:///home/rmachicm/.config/nvim/lua/plugins/rust.lua) y [lua/config/options.lua](file:///home/rmachicm/.config/nvim/lua/config/options.lua), se potencia el extra oficial de LazyVim con **mrcjkb/rustaceanvim** (`cargo clippy --no-deps` al guardar, soporte completo de *proc-macros*, *inlay hints* calibrados y directorio aislado `target/rust-analyzer` vía `cargo.targetDir = true` para evitar bloqueos de compilación frente a `cargo run`/`test` y `auto-save.nvim`), **Saecki/crates.nvim** (LSP en memoria integrado con `blink.cmp` para versiones y *features* en `Cargo.toml`), **CodeLLDB** vía Mason para depuración DAP con *pretty-printers*, **rustaceanvim.neotest** y **neogen** (`rustdoc`). Incluye además **4 capas de blindaje activo** que deshabilitan plugins conflictivos/obsoletos (`rust-tools.nvim`, `neotest-rust`, `rust.vim`), cortocircuitan `rust_analyzer` en `nvim-lspconfig` / `mason-lspconfig` / `vim.lsp.enable` para impedir servidores duplicados y resuelven el binario directamente desde `rustup`.
+### 🦀 Ecosistema Rust Profesional, Gobernanza de CPU y Blindaje Anti-Colisión
+En [lua/plugins/rust.lua](file:///home/rmachicm/.config/nvim/lua/plugins/rust.lua), [lua/plugins/ui.lua](file:///home/rmachicm/.config/nvim/lua/plugins/ui.lua) y [lua/config/options.lua](file:///home/rmachicm/.config/nvim/lua/config/options.lua), se calibra el ecosistema Rust sobre especificaciones oficiales de `rust-analyzer`, `rustaceanvim`, Cargo y `neotest` para eliminar picos de CPU al abrir archivos:
+- **Gobernanza de Hilos y Caché**: Desactiva `cachePriming.enable = false` (evita saturar todos los núcleos físicos al abrir el primer `.rs`), acota dinámicamente `numThreads` y `CARGO_BUILD_JOBS` (máx. 4 hilos), eleva `lru.capacity = 256` en RAM y usa exclusivamente Treesitter en `dropbar.nvim` para Rust (0 consultas RPC `documentSymbol` al mover el cursor).
+- **Flycheck Ultraligero + Clippy Bajo Demanda**: Por defecto ejecuta `cargo check -p <crate> --no-deps` (`workspace = false`, `allTargets = false`, `allFeatures = false`, `buildScripts.rebuildOnSave = false`) sobre un directorio aislado `target/rust-analyzer` (`cargo.targetDir = true`). Permite conmutar en caliente a **`cargo clippy`** con **`<leader>Rk`**, activar `allFeatures` con **`<leader>RF`** o cancelar chequeos con **`<leader>Rx`**.
+- **Eliminación del Bucle `inotify` (`didChangeWatchedFiles`) y Escaneo Masivo de Tests**: Desactiva `didChangeWatchedFiles.dynamicRegistration` en el cliente LSP de Neovim delegando la vigilancia a `files.watcher = "server"` (que sí respeta `excludeDirs`), y desactiva el barrido recursivo inicial de `neotest` (`discovery.enabled = false`) filtrando `target/` y `.cargo/`.
+- **Suite Completa y Blindaje de 4 Capas**: Integra **Saecki/crates.nvim** + `blink.cmp`, **CodeLLDB** vía Mason, **rustaceanvim.neotest** y **neogen** (`rustdoc`), bloqueando plugins obsoletos (`rust-tools.nvim`, `neotest-rust`, `rust.vim`), cortocircuitando servidores duplicados en `lspconfig`/`mason-lspconfig` y resolviendo el shim nativo de `rustup` en `~0.01 ms` sin bloquear la UI.
 
 #### ▶️ Flujo Rápido para Ejecutar un Proyecto Rust
 1. **Ejecutar binario o ejemplo (`Cargo Runnables`)**: Presiona **`<leader>Rr`** dentro de cualquier archivo `.rs` para elegir qué binario/ejemplo correr (`cargo run --bin ...`), y **`<leader>Rl`** para **repetir la última ejecución al instante** con un solo atajo.
@@ -251,11 +266,17 @@ En [lua/plugins/rust.lua](file:///home/rmachicm/.config/nvim/lua/plugins/rust.lu
      - Para depurar un `#[test]` específico: coloca el cursor dentro del test y presiona **`<leader>td`**.
    - **Paso 3 (Navegar y evaluar en vivo)**: Se abrirá automáticamente `nvim-dap-ui` con los valores en línea (*virtual text*). Usa **`<leader>dO`** (*Step Over* / siguiente línea), **`<leader>di`** (*Step Into* / entrar a función), **`<leader>do`** (*Step Out* / salir de función), **`<leader>dc`** (*Continue*), **`<leader>de`** (evaluar variable/expresión bajo el cursor) y **`<leader>dt`** (terminar sesión).
 
+### 🎨 Cohesión Visual de la Interfaz y Estabilidad de Terminales
+En [lua/plugins/ui.lua](file:///home/rmachicm/.config/nvim/lua/plugins/ui.lua), [lua/plugins/colorscheme.lua](file:///home/rmachicm/.config/nvim/lua/plugins/colorscheme.lua), [lua/plugins/lualine.lua](file:///home/rmachicm/.config/nvim/lua/plugins/lualine.lua) y [lua/plugins/antigravity.lua](file:///home/rmachicm/.config/nvim/lua/plugins/antigravity.lua):
+- **Tema `bamboo.nvim` (`multiplex`) + Bordes Redondeados Unificados**: Menús de `blink.cmp`, documentación hover y paleta de comandos de `noice.nvim`, diagnósticos flotantes y panel compacto `which-key.nvim` (`preset = "helix"`) con bordes redondeados armónicos.
+- **Barra Superior (`bufferline.nvim` + `dropbar.nvim`) y Barra de Estado (`lualine.nvim`)**: Encabezados alineados sobre el explorador lateral, *breadcrumbs* interactivos de código (`<leader>ub`) y barra Lualine estilo píldora (`` / ``) con indicadores dinámicos para **Antigravity (`🚀`)**, **Kiro (`🤖`)** y **Spring Boot (`🍃`)**.
+- **Sesión Persistente Anclada en Antigravity (`agy`)**: Ancla la raíz del proyecto (`session_root`) y conmuta en caliente entre vista flotante (`<leader>ag`) y *split* lateral (`<leader>av`) reutilizando siempre el mismo proceso PTY sin abrir instancias duplicadas.
+
 ### 🔍 Snacks Picker, Explorer y Dashboard Personalizado
 En [lua/plugins/snacks.lua](file:///home/rmachicm/.config/nvim/lua/plugins/snacks.lua):
 - **Explorador lateral (`<leader>e`)**: Oculta archivos ignorados por defecto pero mantiene una lista blanca (`include`) que muestra siempre dotfiles esenciales de configuración como **`.env*`**, `.cargo`, `.github`, `.gitignore` y `.dockerignore`.
 - **Buscador de archivos (`<leader><space>`)**: Muestra dotfiles (`hidden = true`) excluyendo directorios de caché, entornos virtuales y artefactos de compilación o metadatos de IDE (`target`, `build`, `.gradle`, `.settings`, `.classpath`, `.project`, `.factorypath`, `node_modules`, `.venv`).
-- **Dashboard**: Pantalla de bienvenida personalizada con arte ASCII.
+- **Dashboard**: Pantalla de bienvenida personalizada con arte ASCII y accesos directos a **Antigravity (`a`)** y **Kiro (`k`)**.
 
 ---
 

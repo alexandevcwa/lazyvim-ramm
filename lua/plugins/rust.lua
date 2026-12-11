@@ -2,24 +2,48 @@
 --- ============================================================================
 --- Ecosistema Profesional de Rust para LazyVim (Backend, Sistemas, CLI y Wasm)
 --- ============================================================================
---- Arquitectura oficial basada en `lazyvim.plugins.extras.lang.rust`:
----   1. LSP y herramientas avanzadas: `mrcjkb/rustaceanvim` + `rust-analyzer` (vía rustup).
----   2. Gestión inteligente de Cargo.toml: `Saecki/crates.nvim` (LSP en proceso + blink.cmp).
----   3. Depuración nativa (DAP): `codelldb` (vía Mason) con pretty-printers de tipos Rust.
----   4. Ejecución de tests: `rustaceanvim.neotest` integrado en `neotest` (cargo-nextest / test).
----   5. Formateo y documentación: `rustfmt` (`conform.nvim`) y `rustdoc` (`neogen`).
----   6. Blindaje activo (Guardrails) de 4 capas contra plugins obsoletos y servidores LSP duplicados.
+--- Arquitectura con base documental oficial (`rust-analyzer`, `rustaceanvim`,
+--- `The Cargo Book`, `LazyVim lang.rust` y `nvim-neotest/neotest`):
+---
+---   1. Gobernanza de CPU e Hilos (Anti-Spike en arquitecturas híbridas P/E-Core):
+---      - `cachePriming.enable = false`: elimina los 8 hilos Rayon que pre-indexan
+---        todo el grafo de dependencias al abrir el primer archivo `.rs`.
+---      - `numThreads` y `CARGO_BUILD_JOBS` acotados dinámicamente (máx. 4 hilos),
+---        dejando núcleos libres para la UI de Neovim y el sistema operativo.
+---      - `lru.capacity = 256`: retiene árboles sintácticos en RAM para evitar
+---        re-cálculos repetitivos de CPU al navegar entre módulos.
+---   2. Diagnósticos Incrementales Ultraligeros + Modo Clippy Bajo Demanda:
+---      - `cargo.allFeatures = false`: evita compilar 2x–4x features opcionales
+---        inactivas al abrir el proyecto (conmutable en caliente con `<leader>RF`).
+---      - `check.command = "check"`, `workspace = false`, `allTargets = false`,
+---        `extraArgs = { "--no-deps" }`: verifica solo el crate activo (`-p`),
+---        con conmutación en caliente a auditoría `clippy` mediante `<leader>Rk`.
+---      - `cargo.buildScripts.rebuildOnSave = false` y `cargo.targetDir = true`:
+---        aísla `target/rust-analyzer` sin bloquear `Cargo.lock` ni `cargo run`.
+---   3. Eliminación del Bucle `inotify` (`didChangeWatchedFiles` en Neovim 0.12):
+---      - Desactiva `workspace.didChangeWatchedFiles.dynamicRegistration` en el
+---        cliente LSP de Neovim (cuyo watcher Lua no respeta `excludeDirs`) y
+---        delega la vigilancia a `files.watcher = "server"` en `rust-analyzer`.
+---   4. Blindaje de 4 Capas + Resolución 0 ms del Shim Nativo de `rustup`:
+---      - Resuelve el proxy nativo de `rustup` vía `uv.fs_stat` sin bloquear el
+---        hilo principal con subprocesos síncronos ni usar binarios de Mason.
+---   5. Gestión de `Cargo.toml` (`crates.nvim`), DAP (`codelldb`), Testing sin
+---      escaneo masivo al arranque (`neotest`), Formateo (`rustfmt`) y `rustdoc`.
 --- ============================================================================
 
 local uv = vim.uv or vim.loop
 
---- `true` en Windows (nativo). Se usa para ajustar rutas, extensiones y parches específicos de Unix
+--- `true` en Windows nativo para ajustar extensiones y rutas del sistema
 local is_windows = uv.os_uname().sysname:find("Windows") ~= nil
+
+--- Paralelismo calibrado para evitar saturar todos los hilos lógicos (ej. 4 de 12 en i5-13420H)
+local LOGICAL_CPUS = (type(uv.available_parallelism) == "function" and uv.available_parallelism()) or 8
+local OPTIMAL_THREADS = math.max(2, math.min(4, math.floor(LOGICAL_CPUS / 3)))
 
 ---@type table<string, boolean>
 local notified_messages = {}
 
---- Emite una notificación única por sesión para evitar mensajes repetitivos
+--- Emite una notificación única por sesión para evitar ruido visual
 ---@param msg string
 ---@param level integer
 local function notify_once(msg, level)
@@ -33,10 +57,9 @@ local function notify_once(msg, level)
 end
 
 --- Capa 3 de Blindaje: Detecta si existe un binario sombra de rust-analyzer en Mason
---- que pueda interferir en el PATH con la versión del toolchain activo de rustup.
+--- que pueda interferir en el PATH con el toolchain activo de rustup.
 local function check_mason_shadow_binary()
   local base = vim.fn.stdpath("data") .. "/mason/bin/rust-analyzer"
-  -- En Windows Mason genera shims `.cmd`/`.exe`/`.ps1`; en Unix el binario no tiene extensión
   local candidates = is_windows and { base .. ".cmd", base .. ".exe", base .. ".ps1", base } or { base }
   for _, path in ipairs(candidates) do
     if uv.fs_stat(path) then
@@ -53,40 +76,89 @@ local function check_mason_shadow_binary()
   end
 end
 
---- Capa 4 de Blindaje: Resuelve el ejecutable de rust-analyzer directamente desde rustup
---- respetando archivos `rust-toolchain.toml` del proyecto e ignorando binarios de Mason.
+---@type table<string, string[]>
+local ra_cmd_cache = {}
+
+--- Capa 4 de Blindaje: Resuelve `rust-analyzer` desde el proxy nativo de `rustup` en ~0.01 ms
+--- sin bloquear el hilo UI de Neovim, respetando `rust-toolchain.toml` e ignorando Mason.
 ---@return string[]
 local function resolve_rust_analyzer_cmd()
+  local exe_suffix = is_windows and ".exe" or ""
+  local home = uv.os_homedir() or vim.env.HOME or vim.env.USERPROFILE or ""
+  local cargo_home = vim.env.CARGO_HOME or (home ~= "" and (home .. "/.cargo") or "")
+
+  -- 1. Vía rápida (0 subprocesos): shims compilados nativos de rustup
+  --    Al ser enlaces/binarios proxy de `rustup`, resuelven `rust-toolchain.toml` automáticamente.
+  local rustup_shims = {}
+  if cargo_home ~= "" then
+    table.insert(rustup_shims, cargo_home .. "/bin/rust-analyzer" .. exe_suffix)
+  end
+  if not is_windows then
+    table.insert(rustup_shims, "/usr/lib/rustup/bin/rust-analyzer")
+  end
+
+  for _, shim in ipairs(rustup_shims) do
+    if uv.fs_stat(shim) then
+      return { shim }
+    end
+  end
+
+  -- 2. Respaldo cacheado por directorio de trabajo si rustup vive en una ruta no estándar
+  local cwd = uv.cwd() or ""
+  if ra_cmd_cache[cwd] then
+    return ra_cmd_cache[cwd]
+  end
+
   if vim.fn.executable("rustup") == 1 then
-    local cwd = uv.cwd()
     local ok, proc = pcall(vim.system, { "rustup", "which", "rust-analyzer" }, { text = true, cwd = cwd })
     if ok and proc then
-      local res = proc:wait(1500)
+      local res = proc:wait(1200)
       if res and res.code == 0 and res.stdout then
         local bin = vim.trim(res.stdout)
         if bin ~= "" and uv.fs_stat(bin) then
-          return { bin }
+          ra_cmd_cache[cwd] = { bin }
+          return ra_cmd_cache[cwd]
         end
       else
         notify_once(
           "El componente 'rust-analyzer' no está instalado en el toolchain activo de rustup.\n"
-            .. "Ejecuta en tu terminal: rustup component add rust-analyzer",
+            .. "Ejecuta en tu terminal: rustup component add rust-analyzer rust-src",
           vim.log.levels.ERROR
         )
       end
     end
   end
 
+  -- 3. Último respaldo en PATH evitando explícitamente el directorio de shims de Mason
+  local mason_bin = vim.fs.normalize(vim.fn.stdpath("data") .. "/mason/bin")
   local fallback = vim.fn.exepath("rust-analyzer")
-  if fallback ~= "" then
-    return { fallback }
+  if fallback ~= "" and not vim.startswith(vim.fs.normalize(fallback), mason_bin) then
+    ra_cmd_cache[cwd] = { fallback }
+    return ra_cmd_cache[cwd]
   end
+
   return { "rust-analyzer" }
 end
 
---- Envuelve los argumentos de `codelldb terminal-agent` para silenciar el falso error
---- `Error("EOF while parsing a value", line: 1, column: 0)` al cerrar el socket TCP
---- cuando el binario depurado finaliza, preservando intacto el PTY (`/dev/pts/*`).
+--- Construye las capacidades LSP fusionando `blink.cmp` y desactivando el watcher
+--- dinámico del cliente Neovim (`didChangeWatchedFiles`), evitando que `vim.lsp._watchfiles`
+--- registre miles de descriptores `inotify` sobre `target/rust-analyzer`.
+---@return lsp.ClientCapabilities
+local function build_rust_capabilities()
+  local capabilities = vim.lsp.protocol.make_client_capabilities()
+  local ok_blink, blink = pcall(require, "blink.cmp")
+  if ok_blink and type(blink.get_lsp_capabilities) == "function" then
+    capabilities = blink.get_lsp_capabilities(capabilities)
+  end
+
+  capabilities.workspace = capabilities.workspace or {}
+  capabilities.workspace.didChangeWatchedFiles = capabilities.workspace.didChangeWatchedFiles or {}
+  capabilities.workspace.didChangeWatchedFiles.dynamicRegistration = false
+  return capabilities
+end
+
+--- Envuelve los argumentos de `codelldb terminal-agent` en sesiones DAP de Unix para silenciar
+--- el falso aviso `EOF while parsing a value` al finalizar el binario depurado.
 ---@param args any
 ---@return any
 local function wrap_codelldb_terminal_args(args)
@@ -100,45 +172,31 @@ end
 
 local codelldb_eof_fix_installed = false
 
---- Instala el filtro anti-EOF para `codelldb terminal-agent` en `nvim-dap`
+--- Instala de forma limpia y exclusiva sobre `dap.session` el filtro para `runInTerminal`
+--- (sin aplicar monkey-patching global sobre `vim.fn.jobstart`).
 local function install_codelldb_eof_fix()
-  -- El parche usa `sh -c` y `/dev/null` (solo Unix); en Windows no aplica y rompería las terminales
-  if is_windows then
+  if is_windows or codelldb_eof_fix_installed then
     return
   end
-  if codelldb_eof_fix_installed then
-    return
-  end
-  codelldb_eof_fix_installed = true
 
-  -- 1. Interceptar reverse request `runInTerminal` en `dap.session` si está disponible
   local ok_session, Session = pcall(require, "dap.session")
-  if ok_session and type(Session) == "table" and type(Session.handle_body) == "function" then
-    local orig_handle_body = Session.handle_body
-    Session.handle_body = function(self, body)
-      if type(body) == "table" and body.type == "request" and body.command == "runInTerminal" then
-        if type(body.arguments) == "table" then
-          body.arguments.args = wrap_codelldb_terminal_args(body.arguments.args)
-        end
-      end
-      return orig_handle_body(self, body)
-    end
+  if not (ok_session and type(Session) == "table" and type(Session.handle_body) == "function") then
+    return
   end
 
-  -- 2. Respaldo en `jobstart` / `termopen` por si `dap.session` se carga después
-  for _, fn_name in ipairs({ "jobstart", "termopen" }) do
-    local ok_fn, orig_fn = pcall(function()
-      return vim.fn[fn_name]
-    end)
-    if ok_fn and type(orig_fn) == "function" then
-      vim.fn[fn_name] = function(cmd, ...)
-        return orig_fn(wrap_codelldb_terminal_args(cmd), ...)
+  codelldb_eof_fix_installed = true
+  local orig_handle_body = Session.handle_body
+  Session.handle_body = function(self, body)
+    if type(body) == "table" and body.type == "request" and body.command == "runInTerminal" then
+      if type(body.arguments) == "table" then
+        body.arguments.args = wrap_codelldb_terminal_args(body.arguments.args)
       end
     end
+    return orig_handle_body(self, body)
   end
 end
 
---- Resuelve de forma defensiva las rutas de CodeLLDB (`codelldb` y `liblldb`) instaladas por Mason
+--- Resuelve defensivamente las rutas de CodeLLDB (`codelldb` y `liblldb`) instaladas en Mason
 ---@return string|nil codelldb_path
 ---@return string|nil liblldb_path
 local function resolve_codelldb_paths()
@@ -162,6 +220,47 @@ local function resolve_codelldb_paths()
     return nil, nil
   end
   return codelldb_path, liblldb_path
+end
+
+--- Obtiene el cliente activo de `rust-analyzer` asociado al búfer dado
+---@param bufnr integer
+---@return vim.lsp.Client|nil
+local function get_ra_client(bufnr)
+  local clients = vim.lsp.get_clients({ bufnr = bufnr })
+  for _, client in ipairs(clients) do
+    if client.name == "rust-analyzer" or client.name == "rust_analyzer" then
+      return client
+    end
+  end
+  return nil
+end
+
+--- Modifica en caliente una opción de `rust-analyzer` y notifica al servidor LSP activo
+---@param bufnr integer
+---@param mutator fun(ra_settings: table): string|nil
+---@param run_flycheck? boolean
+local function mutate_ra_settings(bufnr, mutator, run_flycheck)
+  local client = get_ra_client(bufnr)
+  if not client then
+    vim.notify("rust-analyzer aún no está adjunto a este búfer.", vim.log.levels.WARN, { title = "Rust (LazyVim)" })
+    return
+  end
+
+  local settings = vim.deepcopy(client.settings or client.config.settings or {})
+  settings["rust-analyzer"] = settings["rust-analyzer"] or {}
+  local summary = mutator(settings["rust-analyzer"])
+
+  client.settings = settings
+  client.config.settings = settings
+  client:notify("workspace/didChangeConfiguration", { settings = settings })
+
+  if run_flycheck then
+    pcall(vim.cmd.RustLsp, { "flyCheck", "run" })
+  end
+
+  if summary then
+    vim.notify(summary, vim.log.levels.INFO, { title = "🦀 Rust Analyzer" })
+  end
 end
 
 --- Registra atajos contextuales avanzados de RustLsp exclusivos para búfers `.rs`
@@ -199,6 +298,10 @@ local function register_rust_keymaps(bufnr)
     vim.cmd.RustLsp("rebuildProcMacros")
   end, "Reconstruir proc-macros (Rust)")
 
+  map("<leader>Rw", function()
+    vim.cmd.RustLsp("reloadWorkspace")
+  end, "Recargar workspace Cargo (Rust)")
+
   map("<leader>Rr", function()
     vim.cmd.RustLsp("runnables")
   end, "Ejecutar binario (Cargo Runnables)")
@@ -208,12 +311,43 @@ local function register_rust_keymaps(bufnr)
   end, "Repetir último ejecutable de Cargo (Rust)")
 
   map("<leader>RL", function()
+    install_codelldb_eof_fix()
     vim.cmd.RustLsp({ "debuggables", bang = true })
   end, "Repetir última sesión de depuración (Rust)")
 
   map("<leader>RJ", function()
     vim.cmd.RustLsp("joinLines")
   end, "Unir líneas inteligentemente (Rust)")
+
+  -- Controles manuales de Flycheck y perfiles de CPU en caliente
+  map("<leader>Rf", function()
+    vim.cmd.RustLsp({ "flyCheck", "run" })
+  end, "Ejecutar chequeo Cargo/Clippy ahora (Flycheck)")
+
+  map("<leader>Rx", function()
+    vim.cmd.RustLsp({ "flyCheck", "cancel" })
+    vim.notify("Chequeo en segundo plano cancelado.", vim.log.levels.INFO, { title = "🦀 Rust Analyzer" })
+  end, "Cancelar chequeo en segundo plano (Flycheck)")
+
+  map("<leader>Rk", function()
+    mutate_ra_settings(bufnr, function(ra)
+      ra.check = ra.check or {}
+      local next_cmd = (ra.check.command == "clippy") and "check" or "clippy"
+      ra.check.command = next_cmd
+      if next_cmd == "clippy" then
+        return "Modo Auditoría activado: cargo clippy (-p crate --no-deps)"
+      end
+      return "Modo Ultraligero activado: cargo check (-p crate --no-deps)"
+    end, true)
+  end, "Alternar modo Check ligero / Auditoría Clippy")
+
+  map("<leader>RF", function()
+    mutate_ra_settings(bufnr, function(ra)
+      ra.cargo = ra.cargo or {}
+      ra.cargo.allFeatures = not ra.cargo.allFeatures
+      return string.format("cargo.allFeatures = %s (re-analizando crate)", tostring(ra.cargo.allFeatures))
+    end, true)
+  end, "Alternar análisis de todas las features (allFeatures)")
 end
 
 --- Registra atajos contextuales de `crates.nvim` exclusivos para archivos `Cargo.toml`
@@ -244,15 +378,14 @@ end
 return {
   -- ==========================================================================
   -- Capa 1 de Blindaje: Deshabilitar explícitamente plugins obsoletos/redundantes
-  -- Impide que dependencias transitivas o configuraciones futuras los instalen.
   -- ==========================================================================
-  { "simrat39/rust-tools.nvim", enabled = false }, -- Obsoleto; reemplazado por mrcjkb/rustaceanvim
-  { "rouge8/neotest-rust", enabled = false }, -- Redundante; se usa rustaceanvim.neotest integrado
-  { "rust-lang/rust.vim", enabled = false }, -- Heredado; colisiona con Treesitter y Conform
+  { "simrat39/rust-tools.nvim", enabled = false },
+  { "rouge8/neotest-rust", enabled = false },
+  { "rust-lang/rust.vim", enabled = false },
 
   -- ==========================================================================
   -- Capa 2 de Blindaje: Cortocircuito total de rust_analyzer en lspconfig y Mason
-  -- Garantiza que SOLO rustaceanvim inicie y administre rust-analyzer.
+  -- Garantiza que SOLO rustaceanvim inicie y administre una única instancia LSP.
   -- ==========================================================================
   {
     "neovim/nvim-lspconfig",
@@ -296,7 +429,7 @@ return {
   },
 
   -- ==========================================================================
-  -- Herramientas en Mason: instalar codelldb + taplo y purgar rust-analyzer
+  -- Herramientas en Mason: asegurar codelldb + taplo y excluir rust-analyzer
   -- ==========================================================================
   {
     "mason-org/mason.nvim",
@@ -342,16 +475,42 @@ return {
   },
 
   -- ==========================================================================
-  -- Núcleo Rust: mrcjkb/rustaceanvim (LSP, Clippy, Proc-Macros, Inlay Hints y DAP)
+  -- Hook perezoso en nvim-dap para instalar el filtro anti-EOF de CodeLLDB
+  -- únicamente cuando se inicia una sesión de depuración real
+  -- ==========================================================================
+  {
+    "mfussenegger/nvim-dap",
+    optional = true,
+    opts = function()
+      local ok_dap, dap = pcall(require, "dap")
+      if ok_dap and dap.listeners and dap.listeners.before then
+        dap.listeners.before.attach["rust_codelldb_eof"] = function()
+          install_codelldb_eof_fix()
+        end
+        dap.listeners.before.launch["rust_codelldb_eof"] = function()
+          install_codelldb_eof_fix()
+        end
+      end
+    end,
+  },
+
+  -- ==========================================================================
+  -- Núcleo Rust: mrcjkb/rustaceanvim calibrado para bajo consumo de CPU
   -- ==========================================================================
   {
     "mrcjkb/rustaceanvim",
     ft = { "rust" },
     opts = function(_, opts)
-      install_codelldb_eof_fix()
       opts = opts or {}
+      opts.tools = vim.tbl_deep_extend("force", opts.tools or {}, {
+        float_win_config = {
+          border = "rounded",
+        },
+      })
+
       opts.server = opts.server or {}
       opts.server.cmd = resolve_rust_analyzer_cmd
+      opts.server.capabilities = build_rust_capabilities()
 
       local prev_on_attach = opts.server.on_attach
       opts.server.on_attach = function(client, bufnr)
@@ -364,42 +523,85 @@ return {
 
       opts.server.default_settings = opts.server.default_settings or {}
       local ra = vim.tbl_deep_extend("force", opts.server.default_settings["rust-analyzer"] or {}, {
+        -- 1. Límite explícito de hilos del loop principal y desactivación de cachePriming
+        numThreads = OPTIMAL_THREADS,
+        cachePriming = {
+          enable = false,
+          numThreads = OPTIMAL_THREADS,
+        },
+        lru = {
+          capacity = 256,
+        },
+
+        -- 2. Configuración de Cargo aislada y acotada en paralelismo
         cargo = {
-          allFeatures = true,
+          -- `false` evita compilar features opcionales no activas al abrir un archivo
+          allFeatures = false,
+          allTargets = false,
           loadOutDirsFromCheck = true,
+          -- Directorio dedicado `target/rust-analyzer` para evitar bloqueos de Cargo.lock
+          -- e invalidaciones cruzadas de fingerprints con `cargo run` / `cargo test`
+          targetDir = true,
           buildScripts = {
             enable = true,
+            -- Evita recompilar build.rs pesados en cada guardado; usa <leader>Rm si cambia build.rs
+            rebuildOnSave = false,
           },
-          -- Directorio aislado `target/rust-analyzer` para no bloquear `cargo run/test`
-          targetDir = true,
+          extraEnv = {
+            CARGO_BUILD_JOBS = tostring(OPTIMAL_THREADS),
+          },
         },
+
+        -- 3. Flycheck rápido sobre el paquete actual (`cargo check -p <crate> --no-deps`)
+        --    Alternable en caliente a `clippy` con <leader>Rk
         checkOnSave = true,
         check = {
-          command = "clippy",
+          command = "check",
+          workspace = false,
+          allTargets = false,
           extraArgs = { "--no-deps" },
+          extraEnv = {
+            CARGO_BUILD_JOBS = tostring(OPTIMAL_THREADS),
+          },
         },
+
+        -- 4. Diagnósticos estándar sin pases experimentales costosos
         diagnostics = {
           enable = true,
           experimental = {
-            enable = true,
+            enable = false,
           },
         },
+
+        -- 5. Soporte de macros procedurales (esencial para serde, tokio, sqlx, axum, clap)
         procMacro = {
           enable = true,
         },
+
+        -- 6. Watcher nativo en servidor Rust (respeta estrictamente `excludeDirs` sin saturar Lua)
         files = {
+          watcher = "server",
           excludeDirs = {
+            ".cargo",
             ".direnv",
             ".git",
             ".github",
             ".gitlab",
+            ".gradle",
+            ".idea",
+            ".rustup",
+            ".venv",
+            ".vscode",
             "bin",
+            "build",
+            "dist",
             "node_modules",
             "target",
             "venv",
-            ".venv",
           },
         },
+
+        -- 7. Inlay Hints equilibrados para legibilidad sin saturar el renderizado
         inlayHints = {
           bindingModeHints = { enable = false },
           chainingHints = { enable = true },
@@ -417,7 +619,8 @@ return {
           },
         },
       })
-      -- Limpiar cualquier lista heredada de proc-macros ignorados (ej. async-trait en Rust moderno)
+
+      -- Limpiar cualquier lista heredada de proc-macros ignoradas por el extra base de LazyVim
       ra.procMacro.ignored = {}
       opts.server.default_settings["rust-analyzer"] = ra
 
@@ -432,6 +635,11 @@ return {
       end
 
       return opts
+    end,
+    -- Sobrescribe el `config` del extra de LazyVim para evitar `io.popen("uname")`,
+    -- preservar `opts.dap` intacto y garantizar prioridad con `"force"`.
+    config = function(_, opts)
+      vim.g.rustaceanvim = vim.tbl_deep_extend("force", vim.g.rustaceanvim or {}, opts or {})
     end,
   },
 
@@ -478,7 +686,7 @@ return {
   },
 
   -- ==========================================================================
-  -- Testing con Neotest usando el adaptador oficial integrado en rustaceanvim
+  -- Testing con Neotest sin escaneo recursivo masivo de directorios al abrir
   -- ==========================================================================
   {
     "nvim-neotest/neotest",
@@ -487,6 +695,35 @@ return {
       opts.adapters = opts.adapters or {}
       opts.adapters["rustaceanvim.neotest"] = opts.adapters["rustaceanvim.neotest"] or {}
       opts.adapters["neotest-rust"] = nil
+
+      local ignored_dirs = {
+        [".cargo"] = true,
+        [".direnv"] = true,
+        [".git"] = true,
+        [".gradle"] = true,
+        [".idea"] = true,
+        [".mypy_cache"] = true,
+        [".pytest_cache"] = true,
+        [".ruff_cache"] = true,
+        [".venv"] = true,
+        ["__pycache__"] = true,
+        ["build"] = true,
+        ["dist"] = true,
+        ["node_modules"] = true,
+        ["target"] = true,
+        ["venv"] = true,
+      }
+
+      opts.discovery = vim.tbl_deep_extend("force", opts.discovery or {}, {
+        -- Desactiva el barrido automático de todo el proyecto al abrir un archivo;
+        -- los tests del archivo activo (<leader>tr / <leader>tt / <leader>td) funcionan igual
+        -- y el árbol completo solo se recorre al abrir explícitamente el panel (<leader>ts).
+        enabled = false,
+        concurrent = 1,
+        filter_dir = function(name)
+          return not ignored_dirs[name]
+        end,
+      })
     end,
   },
 

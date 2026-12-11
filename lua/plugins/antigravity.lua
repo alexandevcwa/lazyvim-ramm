@@ -22,13 +22,71 @@
 --- Estado del modo de ventana actual ("float" | "right")
 local current_layout = "float"
 
---- Obtiene el directorio raíz del proyecto actual de forma segura.
+--- Directorio raíz anclado para la sesión activa de `agy`.
+--- Evita que `LazyVim.root()` devuelva un `cwd` distinto cuando el foco pasa
+--- al búfer `term://...` de la propia terminal (lo cual cambiaba el `tid` en
+--- `Snacks.terminal` y provocaba que se abriera una segunda instancia de `agy`).
+---@type string|nil
+local session_root = nil
+
+--- Busca si ya existe una terminal de AGY activa (`count = 1`) en Snacks.terminal.
+---@return snacks.win|nil
+local function find_active_agy_term()
+  if not (_G.Snacks and Snacks.terminal and Snacks.terminal.list) then
+    return nil
+  end
+  local ok, terms = pcall(Snacks.terminal.list)
+  if not ok or type(terms) ~= "table" then
+    return nil
+  end
+  for _, term in ipairs(terms) do
+    if term.buf and vim.api.nvim_buf_is_valid(term.buf) then
+      local meta = vim.b[term.buf].snacks_terminal
+      if meta and meta.id == 1 and (meta.cmd == "agy" or (type(meta.cmd) == "table" and meta.cmd[1] == "agy")) then
+        return term
+      end
+    end
+  end
+  return nil
+end
+
+--- Obtiene el directorio raíz del proyecto actual de forma estable.
+--- Mientras exista una sesión activa de `agy`, conserva siempre el mismo `cwd`
+--- con el que se inició para garantizar que `Snacks.terminal` reutilice el ID.
 ---@return string
 local function get_project_root()
-  if _G.LazyVim and LazyVim.root then
-    return LazyVim.root()
+  local active_term = find_active_agy_term()
+  if active_term and active_term.buf then
+    local meta = vim.b[active_term.buf].snacks_terminal
+    if meta and meta.cwd then
+      session_root = meta.cwd
+      return session_root
+    end
   end
-  return vim.fn.getcwd()
+
+  if session_root then
+    return session_root
+  end
+
+  -- Calcular la raíz preferiblemente desde un búfer de archivo real (no terminal/nofile)
+  local target_buf = vim.api.nvim_get_current_buf()
+  if vim.bo[target_buf].buftype ~= "" then
+    for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+      local b = vim.api.nvim_win_get_buf(win)
+      if vim.bo[b].buftype == "" and vim.api.nvim_buf_get_name(b) ~= "" then
+        target_buf = b
+        break
+      end
+    end
+  end
+
+  if _G.LazyVim and LazyVim.root then
+    session_root = LazyVim.root.get({ buf = target_buf })
+  else
+    session_root = vim.fn.getcwd()
+  end
+
+  return session_root
 end
 
 --- Convierte una ruta absoluta a relativa respecto a la raíz del proyecto
@@ -45,8 +103,8 @@ local function to_root_relative(full_path)
 end
 
 --- Opciones de la ventana para la terminal de AGY (Flotante o Split Lateral).
---- Se fija `count = 1` y `cwd = get_project_root()` para que Snacks.terminal
---- reutilice siempre el mismo ID de terminal incluso tras selecciones visuales.
+--- Se fija `count = 1` y `cwd = get_project_root()` estable para que Snacks.terminal
+--- reutilice siempre el mismo ID de terminal tanto al abrir como al cerrar.
 ---@param layout? "float"|"right" Diseño de ventana (por defecto `current_layout`)
 ---@return snacks.terminal.Opts
 local function agy_term_opts(layout)
@@ -70,6 +128,16 @@ local function agy_term_opts(layout)
       title = " 🚀 Antigravity CLI (agy) ",
       title_pos = "center",
     }
+  end
+
+  win_opts.on_buf = function(win)
+    vim.api.nvim_create_autocmd("BufWipeout", {
+      buffer = win.buf,
+      once = true,
+      callback = function()
+        session_root = nil
+      end,
+    })
   end
 
   win_opts.on_win = function(win)
@@ -184,8 +252,12 @@ local function send_to_agy(prompt)
     return
   end
 
-  local opts = agy_term_opts(current_layout)
-  local term, created = Snacks.terminal.get("agy", opts)
+  local term = find_active_agy_term()
+  local created = false
+  if not term then
+    local opts = agy_term_opts(current_layout)
+    term, created = Snacks.terminal.get("agy", opts)
+  end
   if not term or not term.buf or not vim.api.nvim_buf_is_valid(term.buf) then
     vim.notify("No fue posible inicializar la terminal de Antigravity", vim.log.levels.ERROR, { title = "Antigravity" })
     return
@@ -229,9 +301,38 @@ local function send_to_agy(prompt)
   end
 end
 
+--- Actualiza dinámicamente las propiedades de ventana de una instancia `snacks.win`
+--- existente para alternar entre flotante y split lateral sin recrear el búfer PTY.
+---@param term snacks.win
+---@param layout "float"|"right"
+local function apply_win_layout(term, layout)
+  if not term or not term.opts then
+    return
+  end
+  term.opts.wo = term.opts.wo or {}
+  if layout == "right" then
+    term.opts.position = "right"
+    term.opts.width = 0.42
+    term.opts.height = 0.4
+    term.opts.border = "none"
+    term.opts.backdrop = false
+    term.opts.wo.winfixwidth = true
+    term.opts.wo.winfixheight = false
+  else
+    term.opts.position = "float"
+    term.opts.width = 0.90
+    term.opts.height = 0.90
+    term.opts.border = "rounded"
+    term.opts.backdrop = 60
+    term.opts.zindex = term.opts.zindex or 50
+    term.opts.wo.winfixwidth = false
+    term.opts.wo.winfixheight = false
+  end
+end
+
 --- Alterna la terminal de AGY en el layout solicitado ("float" o "right").
---- Si estaba abierta en otro layout, la cierra y la reabre en el nuevo layout
---- conservando intacto el mismo búfer y proceso PTY de `agy`.
+--- Si ya existe una sesión activa, reutiliza siempre esa misma instancia:
+--- la oculta si ya estaba abierta en el mismo layout o la cambia de layout.
 ---@param target_layout "float"|"right"
 local function toggle_agy_layout(target_layout)
   if not ensure_agy() then
@@ -240,16 +341,23 @@ local function toggle_agy_layout(target_layout)
 
   local layout_changed = current_layout ~= target_layout
   current_layout = target_layout
-  local opts = agy_term_opts(target_layout)
+  local existing = find_active_agy_term()
 
-  if layout_changed then
-    local existing = Snacks.terminal.get("agy", vim.tbl_extend("force", opts, { create = false }))
-    if existing and existing:win_valid() then
-      existing:hide()
+  if existing then
+    if layout_changed then
+      if existing:valid() then
+        existing:hide()
+      end
+      apply_win_layout(existing, target_layout)
+      existing:show()
+      existing:focus()
+      return
     end
+    existing:toggle()
+    return
   end
 
-  Snacks.terminal.toggle("agy", opts)
+  Snacks.terminal.toggle("agy", agy_term_opts(target_layout))
 end
 
 --- Solicita al usuario una instrucción mediante el input flotante de Neovim/Snacks

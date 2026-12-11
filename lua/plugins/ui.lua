@@ -143,6 +143,28 @@ return {
       bar = {
         hover = true,
         truncate = true,
+        sources = function(buf, _)
+          local sources = require("dropbar.sources")
+          local utils = require("dropbar.utils")
+          if vim.bo[buf].ft == "markdown" then
+            return { sources.path, sources.markdown }
+          end
+          if vim.bo[buf].buftype == "terminal" then
+            return { sources.terminal }
+          end
+          -- En Rust, usar Treesitter nativo evita encolar peticiones RPC `documentSymbol`
+          -- hacia `rust-analyzer` al abrir el archivo o en cada movimiento del cursor.
+          if vim.bo[buf].ft == "rust" then
+            return { sources.path, sources.treesitter }
+          end
+          return {
+            sources.path,
+            utils.source.fallback({
+              sources.lsp,
+              sources.treesitter,
+            }),
+          }
+        end,
       },
       menu = {
         win_configs = {
