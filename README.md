@@ -24,7 +24,7 @@ Configuración personalizada de **Neovim** basada en la distribución moderna y 
     └── plugins/             # Módulos y plugins personalizados
         ├── antigravity.lua  # Integración dual (flotante/split) para Antigravity CLI (agy)
         ├── auto-save.lua    # Guardado automático inteligente (auto-save.nvim)
-        ├── colorscheme.lua  # Esquema de color principal (bamboo.nvim — estilo multiplex)
+        ├── colorscheme.lua  # Esquema de color principal (solarized-osaka.nvim con transparencia)
         ├── java.lua         # Ecosistema Java & Spring Boot (JDTLS, STS4, Motor .env, DAP, Neotest, Initializr)
         ├── kiro.lua         # Integración y terminal flotante para Kiro CLI (+ indicador en Lualine)
         ├── live-server.lua  # Servidor local con recarga en vivo (live-server.nvim)
@@ -266,7 +266,7 @@ En [lua/plugins/rust.lua](file:///home/rmachicm/.config/nvim/lua/plugins/rust.lu
 
 ### 🎨 Cohesión Visual de la Interfaz y Estabilidad de Terminales
 En [lua/plugins/ui.lua](file:///home/rmachicm/.config/nvim/lua/plugins/ui.lua), [lua/plugins/colorscheme.lua](file:///home/rmachicm/.config/nvim/lua/plugins/colorscheme.lua), [lua/plugins/lualine.lua](file:///home/rmachicm/.config/nvim/lua/plugins/lualine.lua) y [lua/plugins/antigravity.lua](file:///home/rmachicm/.config/nvim/lua/plugins/antigravity.lua):
-- **Tema `bamboo.nvim` (`multiplex`) + Bordes Redondeados Unificados**: Menús de `blink.cmp`, documentación hover y paleta de comandos de `noice.nvim`, diagnósticos flotantes y panel compacto `which-key.nvim` (`preset = "helix"`) con bordes redondeados armónicos.
+- **Tema `solarized-osaka.nvim` + Transparencia y Bordes Redondeados Unificados**: Menús de `blink.cmp`, documentación hover y paleta de comandos de `noice.nvim`, diagnósticos flotantes y panel compacto `which-key.nvim` (`preset = "helix"`) con bordes redondeados armónicos en tonos Solarized (`cyan`/`yellow`).
 - **Barra Superior (`bufferline.nvim` + `dropbar.nvim`) y Barra de Estado (`lualine.nvim`)**: Encabezados alineados sobre el explorador lateral, *breadcrumbs* interactivos de código (`<leader>ub`) y barra Lualine estilo píldora (`` / ``) con indicadores dinámicos para **Antigravity (`🚀`)**, **Kiro (`🤖`)** y **Spring Boot (`🍃`)**.
 - **Sesión Persistente Anclada en Antigravity (`agy`)**: Ancla la raíz del proyecto (`session_root`) y conmuta en caliente entre vista flotante (`<leader>ag`) y *split* lateral (`<leader>av`) reutilizando siempre el mismo proceso PTY sin abrir instancias duplicadas.
 

@@ -378,7 +378,7 @@ return {
           return "🤖 Kiro"
         end,
         cond = kiro_is_active,
-        color = { fg = "#7aa2f7" },
+        color = { fg = "#268bd2", gui = "bold" },
       })
     end,
   },

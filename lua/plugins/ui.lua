@@ -11,7 +11,7 @@
 --- ============================================================================
 
 return {
-  -- 1. Autocompletado con bordes redondeados armónicos con el tema Bamboo
+  -- 1. Autocompletado con bordes redondeados armónicos con Solarized Osaka
   {
     "saghen/blink.cmp",
     optional = true,

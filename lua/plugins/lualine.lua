@@ -177,19 +177,19 @@ return {
       return cached_status
     end
 
-    -- 1. Indicador de runner de Spring Boot activo
+    -- 1. Indicador de runner de Spring Boot activo (tono green Solarized Osaka)
     table.insert(opts.sections.lualine_x, 1, {
       function()
         return "🍃 Spring"
       end,
       cond = spring_boot_is_active,
-      color = { fg = "#81af58", gui = "bold" },
+      color = { fg = "#859900", gui = "bold" },
     })
 
-    -- 2. Indicador asíncrono de estado de Antigravity (AGY)
+    -- 2. Indicador asíncrono de estado de Antigravity (AGY - tono orange Solarized Osaka)
     table.insert(opts.sections.lualine_x, 1, {
       agent_status,
-      color = { fg = "#ff9e64", gui = "bold" },
+      color = { fg = "#cb4b16", gui = "bold" },
     })
   end,
 }
