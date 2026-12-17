@@ -6,8 +6,9 @@
 ---   1. Separadores redondeados tipo cápsula (`` / ``) y divisores sutiles (`│`).
 ---   2. Cápsula de modo con icono de Neovim (``) y reloj estilizado a la derecha.
 ---   3. Indicador asíncrono no bloqueante de Antigravity (`/tmp/ag_status.json`).
----   4. Indicador automático de consola Spring Boot activa (`🍃 Spring`).
----   (El indicador `🤖 Kiro` se inyecta desde `lua/plugins/kiro.lua`).
+---   4. Indicador automático de consola Spring Boot activa (`🍃 Spring`, `count = 3`).
+---   (Los indicadores `🤖 Kiro` [`count = 2`] y `🦀 Cargo` [`count = 4`] se inyectan
+---    desde `lua/plugins/kiro.lua` y `lua/plugins/rust.lua`, respectivamente).
 --- ============================================================================
 
 local uv = vim.uv or vim.loop

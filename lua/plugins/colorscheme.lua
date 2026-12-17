@@ -31,6 +31,12 @@ return {
         "terminal",
         "snacks_layout_box",
         "neo-tree",
+        "dapui_scopes",
+        "dapui_breakpoints",
+        "dapui_stacks",
+        "dapui_watches",
+        "dapui_console",
+        "dap-repl",
       },
 
       -- Cohesión visual con la paleta nativa de Solarized Osaka (bordes cyan y títulos yellow)
@@ -40,6 +46,8 @@ return {
         local title = c.yellow500 or c.yellow
         local warn = c.orange500 or c.orange
         local err = c.red500 or c.red
+        local green = c.green500 or c.green
+        local violet = c.violet500 or c.violet
 
         -- Tipografía enriquecida adicional en Treesitter
         hl["@keyword.conditional"] = { fg = c.green500 or c.green, italic = true }
@@ -71,6 +79,44 @@ return {
         hl.BlinkCmpDoc = { fg = c.fg, bg = float_bg }
         hl.BlinkCmpDocBorder = { fg = accent, bg = float_bg }
         hl.BlinkCmpSignatureHelpBorder = { fg = accent, bg = float_bg }
+        hl.BlinkCmpKindVersion = { fg = green, bg = c.none }
+        hl.BlinkCmpKindFeature = { fg = accent, bg = c.none }
+
+        -- Crates.nvim (Cargo.toml virtual text y popups con píldoras Solarized)
+        hl.CratesNvimVersion = { fg = green, italic = true }
+        hl.CratesNvimUpgrade = { fg = title, bold = true }
+        hl.CratesNvimPreRelease = { fg = warn, italic = true }
+        hl.CratesNvimYanked = { fg = err, bold = true }
+        hl.CratesNvimNoMatch = { fg = warn }
+        hl.CratesNvimError = { fg = err }
+        hl.CratesNvimPopupTitle = { fg = title, bg = float_bg, bold = true }
+        hl.CratesNvimPopupPillText = { fg = c.base03 or "#002b36", bg = accent, bold = true }
+        hl.CratesNvimPopupPillBorder = { fg = accent, bg = float_bg }
+        hl.CratesNvimPopupLabel = { fg = accent, bold = true }
+        hl.CratesNvimPopupUrl = { fg = violet, underline = true }
+
+        -- Depuración (nvim-dap & nvim-dap-ui)
+        hl.DapStoppedLine = { bg = c.yellow900 or c.base02 }
+        hl.DapStoppedIcon = { fg = title, bold = true }
+        hl.DapBreakpointIcon = { fg = err }
+        hl.DapBreakpointConditionIcon = { fg = warn }
+        hl.DapLogPointIcon = { fg = accent }
+        hl.DapUIFloatNormal = { fg = c.fg, bg = float_bg }
+        hl.DapUIFloatBorder = { fg = accent, bg = float_bg }
+        hl.DapUIWinBar = { fg = title, bold = true }
+        hl.DapUIScope = { fg = title, bold = true }
+        hl.DapUIDecoration = { fg = accent }
+        hl.DapUIType = { fg = violet, italic = true }
+        hl.DapUIModifiedValue = { fg = warn, bold = true }
+        hl.DapUICurrentFrameName = { fg = green, bold = true }
+        hl.DapUIStoppedThread = { fg = title, bold = true }
+        hl.DapUIPlayPause = { fg = green, bold = true }
+        hl.DapUIRestart = { fg = green, bold = true }
+        hl.DapUIStop = { fg = err, bold = true }
+        hl.DapUIStepOver = { fg = accent }
+        hl.DapUIStepInto = { fg = accent }
+        hl.DapUIStepOut = { fg = accent }
+        hl.DapUIStepBack = { fg = accent }
       end,
     },
     config = function(_, opts)

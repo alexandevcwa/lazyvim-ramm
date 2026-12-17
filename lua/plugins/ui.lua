@@ -118,6 +118,12 @@ return {
             highlight = "Directory",
             text_align = "left",
           },
+          {
+            filetype = "dapui_scopes",
+            text = "  Depurador (DAP)",
+            highlight = "DapUIWinBar",
+            text_align = "left",
+          },
         },
       },
     },
@@ -143,6 +149,39 @@ return {
       bar = {
         hover = true,
         truncate = true,
+        enable = function(buf, win, _)
+          buf = vim._resolve_bufnr(buf)
+          if not vim.api.nvim_buf_is_valid(buf) or not vim.api.nvim_win_is_valid(win) then
+            return false
+          end
+          if vim.fn.win_gettype(win) ~= "" or vim.wo[win].winbar ~= "" then
+            return false
+          end
+
+          local ft = vim.bo[buf].ft
+          local name = vim.api.nvim_buf_get_name(buf)
+          -- Excluir paneles y consola terminal de `nvim-dap-ui` / `nvim-dap` para preservar sus winbars propios
+          if ft == "help" or ft == "dap-repl" or ft:match("^dapui_") or name:find("DAP Console", 1, true) then
+            return false
+          end
+
+          local uv = vim.uv or vim.loop
+          local stat = name ~= "" and uv.fs_stat(name) or nil
+          if stat and stat.size > 1024 * 1024 then
+            return false
+          end
+
+          return vim.bo[buf].bt == "terminal"
+            or ft == "markdown"
+            or (function()
+              local ok, parser = pcall(vim.treesitter.get_parser, buf)
+              return ok and parser ~= nil
+            end)()
+            or not vim.tbl_isempty(vim.lsp.get_clients({
+              bufnr = buf,
+              method = "textDocument/documentSymbol",
+            }))
+        end,
         sources = function(buf, _)
           local sources = require("dropbar.sources")
           local utils = require("dropbar.utils")

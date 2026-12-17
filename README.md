@@ -25,13 +25,14 @@ Configuración personalizada de **Neovim** basada en la distribución moderna y 
         ├── antigravity.lua  # Integración dual (flotante/split) para Antigravity CLI (agy)
         ├── auto-save.lua    # Guardado automático inteligente (auto-save.nvim)
         ├── colorscheme.lua  # Esquema de color principal (solarized-osaka.nvim con transparencia)
+        ├── dap.lua          # Interfaz profesional de depuración (layouts DAP UI, flotantes, winbars y virtual text)
         ├── java.lua         # Ecosistema Java & Spring Boot (JDTLS, STS4, Motor .env, DAP, Neotest, Initializr)
         ├── kiro.lua         # Integración y terminal flotante para Kiro CLI (+ indicador en Lualine)
         ├── live-server.lua  # Servidor local con recarga en vivo (live-server.nvim)
-        ├── lualine.lua      # Barra de estado estilo píldora con indicadores de AGY, Kiro y Spring
+        ├── lualine.lua      # Barra de estado estilo píldora con indicadores de AGY, Kiro, Spring y Cargo
         ├── octo.lua         # Gestión de Issues, PRs y Notificaciones de GitHub
         ├── python.lua       # Ecosistema Python (basedpyright, ruff, debugpy, pytest, neogen)
-        ├── rust.lua         # Ecosistema Rust (rustaceanvim, crates.nvim, codelldb, neotest y blindajes)
+        ├── rust.lua         # Ecosistema Rust (rustaceanvim, Runner Snacks, Motor .env/SQLx, crates.nvim, codelldb, neotest)
         ├── smear-cursor.lua # Animaciones del cursor (deshabilitadas en Kitty)
         ├── snacks.lua       # Configuración centralizada de Snacks (Dashboard, Explorer y Picker)
         └── ui.lua           # Cohesión visual (blink.cmp, noice, which-key Helix, bufferline offsets y dropbar)
@@ -137,43 +138,56 @@ Integración independiente de Antigravity. Usa una terminal flotante propia (`co
 | `<leader>cxv` / `<leader>cxc` | Normal / Visual | Extraer variable / extraer constante (JDTLS) |
 | `<leader>cxm` | Visual | Extraer método (JDTLS) |
 
-### 🦀 Rust & Gestión de Crates (`rustaceanvim` & `crates.nvim`)
+### 🦀 Rust & Gestión de Crates (`rustaceanvim`, Cargo Runner, `.env` & `crates.nvim`)
 | Atajo | Modo | Descripción |
 |---|---|---|
-| `<leader>cR` | Normal (`.rs`) | Acciones de código agrupadas de `rust-analyzer` (`RustLsp codeAction`) |
-| `<leader>dr` | Normal (`.rs`) | Seleccionar y depurar ejecutable/test de Rust (`RustLsp debuggables`) |
-| `<leader>Re` | Normal (`.rs`) | Expandir macro recursivamente (`RustLsp expandMacro`) |
-| `<leader>RE` | Normal (`.rs`) | Explicar código de error actual de `rustc` (`RustLsp explainError`) |
-| `<leader>Rd` | Normal (`.rs`) | Renderizar diagnóstico completo de Cargo (`RustLsp renderDiagnostic`) |
-| `<leader>Rc` | Normal (`.rs`) | Abrir `Cargo.toml` del crate actual |
-| `<leader>RD` | Normal (`.rs` / `Cargo.toml`) | Abrir documentación externa en `docs.rs` |
-| `<leader>Rp` | Normal (`.rs`) | Navegar al módulo padre (`RustLsp parentModule`) |
-| `<leader>Rm` | Normal (`.rs`) | Reconstruir *proc-macros* (`RustLsp rebuildProcMacros`) |
-| `<leader>Rw` | Normal (`.rs`) | Recargar *workspace* de Cargo en `rust-analyzer` (`RustLsp reloadWorkspace`) |
+| `K` | Normal / Visual (`.rs` / `Cargo.toml`) | **Hover inteligente**: acciones en `.rs` (Normal), tipo de sub-expresión (Visual) y popup `crates.nvim` vs `taplo` (`Cargo.toml`) |
+| `<leader>Ra` | Normal / Visual (`.rs` / `Cargo.toml`) | Acciones de código agrupadas (`RustLsp codeAction` en `.rs`) / Subir crate a versión mayor (`Cargo.toml`) |
+| `<leader>Rr` / `<leader>Rl` | Normal (`.rs` / `Cargo.toml`) | Ejecutar binario en **Cargo Runner (`Snacks.terminal`)** / repetir último ejecutable (`Cargo.toml`: recargar crates) |
+| `<leader>Rn` / `<leader>RN` | Normal (`.rs`) | Ejecutar test o **doctest** de Cargo (`RustLsp testables` / repetir último `testables!`) |
+| `<leader>Rb` / `<leader>RL` | Normal (`.rs`) | **🐞 Seleccionar y depurar ejecutable/test (`RustLsp debuggables`)** / repetir última depuración (`Cargo.toml`: abrir `lib.rs`) |
+| `<leader>RT` / `<leader>RS` | Normal (`.rs` / `Cargo.toml`) | **🖥️ Mostrar/Ocultar consola Cargo Runner (`count = 4`)** / Detener proceso Cargo activo |
+| `<leader>Rt` | Normal (`.rs` / `Cargo.toml`) | **🎯 Selector de target `rustup`** (Linux, Windows MSVC, Wasm...) en `.rs` / Alternar virtual text en `Cargo.toml` |
+| `<leader>Rq` / `<leader>Rv` | Normal (`.rs`) | **🗄️ Alternar `SQLX_OFFLINE=true` en caliente** / **🔐 Inspeccionar variables `.env` activas** |
+| `<leader>Re` / `<leader>RE` | Normal (`.rs`) | Expandir macro recursivamente (`expandMacro`) / Explicar código de error de `rustc` (`explainError`) |
+| `<leader>Rd` / `<leader>Rg` | Normal (`.rs`) | Renderizar diagnóstico completo de Cargo / Saltar a diagnósticos relacionados (borrow checker) |
+| `<leader>Rc` / `<leader>RD` | Normal (`.rs` / `Cargo.toml`) | Abrir `Cargo.toml` del crate / Abrir documentación en `docs.rs` (o docs locales offline) |
+| `<leader>Rp` / `<leader>RO` | Normal (`.rs`) | Navegar al módulo padre (`parentModule`) / Abrir archivo de log de `rust-analyzer` (`logFile`) |
+| `<leader>Rm` / `<leader>Rw` | Normal (`.rs`) | Reconstruir *proc-macros* (`rebuildProcMacros`) / Recargar *workspace* Cargo (`reloadWorkspace`) |
+| `<leader>RJ` / `<leader>R[` / `<leader>R]` | Normal / Visual (`.rs`) | Unir líneas (`joinLines`) / Mover ítem AST hacia arriba o abajo (`moveItem up/down`) |
 | `<leader>Rf` / `<leader>Rx` | Normal (`.rs`) | Ejecutar / Cancelar chequeo en segundo plano (`RustLsp flyCheck run/cancel`) |
-| `<leader>Rk` | Normal (`.rs`) | **⚡ Alternar en caliente modo ligero (`cargo check`) / auditoría (`cargo clippy`)** |
-| `<leader>RF` | Normal (`.rs`) | **🧩 Alternar en caliente `cargo.allFeatures` (`false` ↔ `true`)** |
-| `<leader>Rr` | Normal (`.rs` / `Cargo.toml`) | Ejecutar *runnables* de Cargo (`.rs`) / Recargar metadatos (`Cargo.toml`) |
-| `<leader>Rl` | Normal (`.rs`) | Repetir inmediatamente el último ejecutable de Cargo (`RustLsp! runnables`) |
-| `<leader>RL` | Normal (`.rs`) | Repetir inmediatamente la última sesión de depuración (`RustLsp! debuggables`) |
-| `<leader>RJ` | Normal (`.rs`) | Unir líneas inteligentemente en Rust (`RustLsp joinLines`) |
-| `<leader>Rv` / `<leader>Rf` | Normal (`Cargo.toml`) | Selector interactivo de versiones / *features* del crate (`crates.nvim`) |
+| `<leader>Rk` | Normal (`.rs`) | **⚡ Alternar en caliente modo ligero (`cargo check`) / auditoría (`cargo clippy --no-deps`)** |
+| `<leader>RF` | Normal (`.rs`) | **🧩 Alternar en caliente `cargo.features` (`{}` ↔ `"all"`)** |
+| `<leader>Rp` / `<leader>Rv` / `<leader>Rf` / `<leader>Rd` | Normal (`Cargo.toml`) | Popups interactivos de ficha del crate, versiones (con fecha), *features* y dependencias (`crates.nvim`) |
+| `<leader>Ri` / `<leader>Rx` | Normal (`Cargo.toml`) | Expandir dependencia simple a *inline table* / Extraer crate a sección `[dependencies.<crate>]` |
 | `<leader>Ru` / `<leader>RU` | Normal / Visual (`Cargo.toml`) | Actualizar crate(s) / todos los crates en rango compatible |
-| `<leader>Ra` / `<leader>RA` | Normal / Visual (`Cargo.toml`) | Subir crate(s) / todos los crates a última versión mayor (*upgrade*) |
+| `<leader>RA` | Normal (`Cargo.toml`) | Subir todos los crates a última versión mayor (*upgrade all*) |
 | `<leader>RH` / `<leader>RR` / `<leader>RC` | Normal (`Cargo.toml`) | Abrir Homepage, Repositorio Git o ficha en `crates.io` |
 | `<leader>cn` | Normal (`.rs`) | Generar documentación `///` en formato `rustdoc` (`neogen`) |
-| `<leader>tr` / `<leader>tt` / `<leader>td` | Normal (`.rs`) | Ejecutar test cercano / archivo / depurar test con DAP (`rustaceanvim.neotest`) |
+| `<leader>tr` / `<leader>tt` / `<leader>td` | Normal (`.rs`) | Ejecutar test cercano / archivo / depurar test con DAP (`rustaceanvim.neotest` + `.env`) |
 | `<leader>uh` | Normal | Alternar *Inlay Hints* de tipos, parámetros y cadenas de métodos |
 
-### 🐍 Python, Depuración (DAP), Testing (Neotest) y Refactoring
+###  Depuración Profesional (`lua/plugins/dap.lua`)
+| Atajo | Modo | Descripción |
+|---|---|---|
+| `<leader>db` / `<leader>dB` | Normal | Alternar breakpoint / breakpoint condicional |
+| `<leader>dM` / `<leader>dX` | Normal | Colocar **LogPoint** (log sin pausa) / limpiar todos los breakpoints |
+| `<leader>dc` / `<leader>da` | Normal | Iniciar o continuar depuración / ejecutar con argumentos |
+| `<leader>dO` / `<leader>di` / `<leader>do` | Normal | *Step Over* / *Step Into* / *Step Out* |
+| `<leader>du` / `<leader>dU` | Normal | Alternar **DAP UI completa** / restaurar proporciones originales |
+| `<leader>dS` / `<leader>dK` | Normal | Alternar solo **Sidebar** (Scopes/Stack/Watches) / solo **Consola + REPL** |
+| `<leader>df` | Normal | Selector interactivo de paneles DAP en **ventana flotante centrada** |
+| `<leader>dL` / `<leader>dW` | Normal | Abrir **Breakpoints** o **Watches** en ventana flotante (con o sin sesión) |
+| `<leader>de` | Normal / Visual | Evaluar expresión bajo el cursor (`1x` inspeccionar, `2x` entrar al float) |
+| `<leader>dv` | Normal | Alternar texto virtual de valores de variables al final de línea (`eol`) |
+| `<leader>dt` / `<leader>dq` | Normal | Terminar sesión (conserva consola abierta) / **Terminar y cerrar DAP UI** |
+
+### 🐍 Python, Testing (Neotest) y Refactoring
 | Atajo | Modo | Descripción |
 |---|---|---|
 | `<leader>cv` | Normal (Python) | Seleccionar entorno virtual (`venv-selector.nvim`) |
 | `<leader>cn` | Normal | Generar docstring en formato Google (`neogen`) |
 | `<leader>cf` | Normal / Visual | Ordenar imports y formatear con Ruff (`conform.nvim`) |
-| `<leader>db` / `<leader>dB` | Normal | Alternar breakpoint / breakpoint condicional |
-| `<leader>dc` / `<leader>da` | Normal | Iniciar o continuar depuración / ejecutar con argumentos |
-| `<leader>du` / `<leader>de` | Normal / Visual | Alternar DAP UI / evaluar expresión bajo el cursor |
 | `<leader>dPt` / `<leader>dPc` | Normal (Python) | Depurar método o clase de test (`dap-python` + `pytest`) |
 | `<leader>tr` / `<leader>tt` | Normal | Ejecutar test más cercano / todos los tests del archivo (`neotest`) |
 | `<leader>td` | Normal | Depurar el test más cercano con DAP |
@@ -246,23 +260,23 @@ En [lua/plugins/java.lua](file:///home/rmachicm/.config/nvim/lua/plugins/java.lu
 ### 🐍 Ecosistema Python Profesional (Backend, APIs y Scripting)
 En [lua/plugins/python.lua](file:///home/rmachicm/.config/nvim/lua/plugins/python.lua) y [lua/config/options.lua](file:///home/rmachicm/.config/nvim/lua/config/options.lua), se integra **basedpyright** (tipado estático, *hover* e *inlay hints*) junto con **Ruff** (LSP para diagnósticos/acciones rápidas y `conform.nvim` para `ruff_organize_imports` + `ruff_format`). Además, `nvim-lint` activa **mypy** de forma condicional únicamente cuando el proyecto incluye configuración explícita y un ejecutable en su `.venv`, mientras que `nvim-dap-python` y `neotest-python` quedan listos para trabajar con `debugpy` y `pytest`.
 
-### 🦀 Ecosistema Rust Profesional, Gobernanza de CPU y Blindaje Anti-Colisión
-En [lua/plugins/rust.lua](file:///home/rmachicm/.config/nvim/lua/plugins/rust.lua), [lua/plugins/ui.lua](file:///home/rmachicm/.config/nvim/lua/plugins/ui.lua) y [lua/config/options.lua](file:///home/rmachicm/.config/nvim/lua/config/options.lua), se calibra el ecosistema Rust sobre especificaciones oficiales de `rust-analyzer`, `rustaceanvim`, Cargo y `neotest` para eliminar picos de CPU al abrir archivos:
+### 🦀 Ecosistema Rust Profesional, Gobernanza de CPU, Runner `.env` y Blindaje Anti-Colisión
+En [lua/plugins/rust.lua](file:///home/rmachicm/.config/nvim/lua/plugins/rust.lua), [lua/plugins/colorscheme.lua](file:///home/rmachicm/.config/nvim/lua/plugins/colorscheme.lua), [lua/plugins/ui.lua](file:///home/rmachicm/.config/nvim/lua/plugins/ui.lua) y [lua/config/options.lua](file:///home/rmachicm/.config/nvim/lua/config/options.lua), se calibra el ecosistema Rust sobre especificaciones oficiales de `rust-analyzer 1.96+`, `rustaceanvim`, Cargo, `Snacks.terminal` y `neotest`:
 - **Gobernanza de Hilos y Caché**: Desactiva `cachePriming.enable = false` (evita saturar todos los núcleos físicos al abrir el primer `.rs`), acota dinámicamente `numThreads` y `CARGO_BUILD_JOBS` (máx. 4 hilos), eleva `lru.capacity = 256` en RAM y usa exclusivamente Treesitter en `dropbar.nvim` para Rust (0 consultas RPC `documentSymbol` al mover el cursor).
-- **Flycheck Ultraligero + Clippy Bajo Demanda**: Por defecto ejecuta `cargo check -p <crate> --no-deps` (`workspace = false`, `allTargets = false`, `allFeatures = false`, `buildScripts.rebuildOnSave = false`) sobre un directorio aislado `target/rust-analyzer` (`cargo.targetDir = true`). Permite conmutar en caliente a **`cargo clippy`** con **`<leader>Rk`**, activar `allFeatures` con **`<leader>RF`** o cancelar chequeos con **`<leader>Rx`**.
-- **Eliminación del Bucle `inotify` (`didChangeWatchedFiles`) y Escaneo Masivo de Tests**: Desactiva `didChangeWatchedFiles.dynamicRegistration` en el cliente LSP de Neovim delegando la vigilancia a `files.watcher = "server"` (que sí respeta `excludeDirs`), y desactiva el barrido recursivo inicial de `neotest` (`discovery.enabled = false`) filtrando `target/` y `.cargo/`.
-- **Suite Completa y Blindaje de 4 Capas**: Integra **Saecki/crates.nvim** + `blink.cmp`, **CodeLLDB** vía Mason, **rustaceanvim.neotest** y **neogen** (`rustdoc`), bloqueando plugins obsoletos (`rust-tools.nvim`, `neotest-rust`, `rust.vim`), cortocircuitando servidores duplicados en `lspconfig`/`mason-lspconfig` y resolviendo el shim nativo de `rustup` en `~0.01 ms` sin bloquear la UI.
+- **Flycheck y Diagnósticos Híbridos en Tiempo Real (con Tests)**: Combina diagnósticos instantáneos en memoria (`diagnostics.experimental.enable = true` + `update_in_insert = true` en los namespaces de `rust-analyzer`, detectando `E0425`/`E0308` mientras escribes) con sincronización silenciosa en disco (`noautocmd lockmarks` sin formatear ni mover el cursor) + `cargo check -p <crate> --all-targets` tras `300 ms` al salir de modo Insertar (`<Esc>`) o `900 ms` de pausa, de modo que el *borrow checker* de `rustc` reporte errores sin necesidad de cambiar de búfer ni ejecutar `:w`. Permite conmutar en caliente a **`cargo clippy --no-deps`** con **`<leader>Rk`**, activar `cargo.features = "all"` con **`<leader>RF`** o cancelar chequeos con **`<leader>Rx`**.
+- **Cargo Runner (`Snacks.terminal`, `count = 4`), Motor `.env` / `SQLx` y Cross-Target**: Ejecuta binarios en consola persistente inferior con indicador **`🦀 Cargo`** en Lualine, inyecta automáticamente variables `.env`/`.env.local` en `rust-analyzer`, Runner y `nvim-dap` (`codelldb`), permite conmutar `SQLX_OFFLINE=true` con **`<leader>Rq`** y cambiar el target `rustup` (Linux / Windows MSVC / Wasm) con **`<leader>Rt`**.
+- **Blindaje Integral (`rustup` + `liblldb` + `blink.cmp` + `Cargo.toml`)**: Fusiona capacidades experimentales de `rustaceanvim` con `blink.cmp` y `debugSingle`, blinda `codelldb` frente a `mason-nvim-dap` para conservar *pretty-printers* de tipos Rust (`liblldb`), resuelve el shim nativo de `rustup` en `~0.01 ms` con `--log-file` y unifica `K` inteligente en `.rs` y `Cargo.toml` sin colisionar con `<leader>cR` (*Rename File*) ni `<leader>dr` (*DAP REPL*).
 
 #### ▶️ Flujo Rápido para Ejecutar un Proyecto Rust
-1. **Ejecutar binario o ejemplo (`Cargo Runnables`)**: Presiona **`<leader>Rr`** dentro de cualquier archivo `.rs` para elegir qué binario/ejemplo correr (`cargo run --bin ...`), y **`<leader>Rl`** para **repetir la última ejecución al instante** con un solo atajo.
-2. **CodeLens directo sobre `fn main()`**: Coloca el cursor sobre `fn main()` o un test y presiona **`<leader>cc`** para disparar el *Run/Debug* contextual del LSP.
-3. **Ejecutar tests sin salir del código**: Presiona **`<leader>tr`** sobre una función `#[test]` para correr ese test, **`<leader>tt`** para todo el archivo o **`<leader>ts`** para abrir el panel lateral de resultados (`neotest`).
-4. **Depurar paso a paso (DAP + CodeLLDB)**:
+1. **Ejecutar binario o ejemplo (`Cargo Runnables`)**: Presiona **`<leader>Rr`** dentro de cualquier archivo `.rs` para elegir qué binario/ejemplo correr en el **Cargo Runner** (con `.env` inyectado e indicador `🦀 Cargo` en Lualine), **`<leader>Rl`** para repetir la última ejecución y **`<leader>RT`** / **`<leader>RS`** para alternar o detener la consola.
+2. **Hover interactivo y CodeLens**: Pulsa **`K`** sobre una función/tipo para abrir acciones interactivas (o selecciona una expresión en Visual + **`K`** para ver su tipo inferido), o usa **`<leader>cc`** para CodeLens.
+3. **Ejecutar tests y doctests sin salir del código**: Presiona **`<leader>tr`** sobre una función `#[test]` para correr ese test, **`<leader>tt`** para todo el archivo, **`<leader>ts`** para abrir el panel lateral de resultados (`neotest`), o **`<leader>Rn`** para correr tests y *doctests* de Cargo.
+4. **Depurar paso a paso (DAP + CodeLLDB + `.env`)**:
    - **Paso 1 (Breakpoints)**: Coloca el cursor en la línea donde quieras detenerte y presiona **`<leader>db`** (o **`<leader>dB`** para un breakpoint condicional, ej. `x > 10`).
    - **Paso 2 (Iniciar Debug)**:
-     - Para depurar el binario principal o ejemplo: presiona **`<leader>dr`** (`RustLsp debuggables`) y elige el target (usa **`<leader>RL`** para repetir la última sesión sin menú).
+     - Para depurar el binario principal o ejemplo: presiona **`<leader>Rb`** (`RustLsp debuggables`) y elige el target (usa **`<leader>RL`** para repetir la última sesión sin menú).
      - Para depurar un `#[test]` específico: coloca el cursor dentro del test y presiona **`<leader>td`**.
-   - **Paso 3 (Navegar y evaluar en vivo)**: Se abrirá automáticamente `nvim-dap-ui` con los valores en línea (*virtual text*). Usa **`<leader>dO`** (*Step Over* / siguiente línea), **`<leader>di`** (*Step Into* / entrar a función), **`<leader>do`** (*Step Out* / salir de función), **`<leader>dc`** (*Continue*), **`<leader>de`** (evaluar variable/expresión bajo el cursor) y **`<leader>dt`** (terminar sesión).
+   - **Paso 3 (Navegar y evaluar en vivo)**: Se abrirá automáticamente `nvim-dap-ui` con variables `.env` cargadas, *pretty-printers* nativos de Rust (`liblldb`) y valores en línea (*virtual text*). Usa **`<leader>dO`** (*Step Over*), **`<leader>di`** (*Step Into*), **`<leader>do`** (*Step Out*), **`<leader>dc`** (*Continue*), **`<leader>de`** (evaluar expresión) y **`<leader>dq`** (terminar y cerrar UI).
 
 ### 🎨 Cohesión Visual de la Interfaz y Estabilidad de Terminales
 En [lua/plugins/ui.lua](file:///home/rmachicm/.config/nvim/lua/plugins/ui.lua), [lua/plugins/colorscheme.lua](file:///home/rmachicm/.config/nvim/lua/plugins/colorscheme.lua), [lua/plugins/lualine.lua](file:///home/rmachicm/.config/nvim/lua/plugins/lualine.lua) y [lua/plugins/antigravity.lua](file:///home/rmachicm/.config/nvim/lua/plugins/antigravity.lua):

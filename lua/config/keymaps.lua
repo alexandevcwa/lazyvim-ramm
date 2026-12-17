@@ -12,4 +12,5 @@
 --   • <leader>k (Kiro CLI)        -> lua/plugins/kiro.lua
 --   • <leader>j (Java / Spring)   -> lua/plugins/java.lua
 --   • <leader>R (Rust / Cargo)    -> lua/plugins/rust.lua
+--   • <leader>d (DAP / Debug UI)  -> lua/plugins/dap.lua
 --   • <leader>o / <leader>l       -> lua/plugins/ui.lua
