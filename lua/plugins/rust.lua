@@ -2,42 +2,34 @@
 --- ============================================================================
 --- Ecosistema Profesional de Rust para LazyVim (Backend, Sistemas, CLI y Wasm)
 --- ============================================================================
---- Arquitectura validada contra `rust-analyzer 1.96+`, `rustaceanvim`, `crates.nvim`,
---- `blink.cmp`, `Snacks.terminal`, `auto-save.nvim` y `mason-nvim-dap`:
+--- Arquitectura calibrada para `Neovim 0.12+`, `rust-analyzer 1.96+`, `rustaceanvim`,
+--- `crates.nvim`, `blink.cmp`, `Snacks.terminal`, `auto-save.nvim` y `neotest`:
 ---
----   1. Gobernanza de CPU e Hilos (Anti-Spike en arquitecturas híbridas P/E-Core):
----      - `cachePriming.enable = false`: elimina los 8 hilos Rayon que pre-indexan
----        todo el grafo de dependencias al abrir el primer archivo `.rs`.
----      - `numThreads` y `CARGO_BUILD_JOBS` acotados dinámicamente (máx. 4 hilos),
----        dejando núcleos libres para la UI de Neovim y el sistema operativo.
----      - `lru.capacity = 256`: retiene árboles sintácticos en RAM para evitar
----        re-cálculos repetitivos de CPU al navegar entre módulos.
----   2. Diagnósticos Completos de `rustc` (incluyendo `#[cfg(test)]`) + Clippy en Caliente:
----      - `cargo.features = {}`: evita compilar 2x–4x features opcionales inactivas
----        al abrir el proyecto (conmutable a `"all"` en caliente con `<leader>RF`).
----      - `check.command = "check"`, `workspace = false`, `allTargets = true`,
----        `extraArgs = {}`: verifica el crate activo (`-p`) incluyendo tests unitarios
----        e integración, alternando `--no-deps` solo al pasar a `clippy` (`<leader>Rk`).
----      - `cargo.buildScripts.rebuildOnSave = false` y `cargo.targetDir = true`:
----        aísla `target/rust-analyzer` sin bloquear `Cargo.lock` ni `cargo run`.
----      - Diagnósticos híbridos en tiempo real sin cambiar de búfer:
----        • En memoria (< 50 ms): `diagnostics.experimental.enable = true` +
----          `update_in_insert = true` en los namespaces de `rust-analyzer`.
----        • Compilador `rustc` / Borrow Checker: sincronización silenciosa en disco
----          (`noautocmd lockmarks`) + `flyCheck` tras `InsertLeave` (300 ms) o pausa
----          de escritura (900 ms), respetando `:ASToggle` y sin disparar `rustfmt`.
----   3. Capacidades LSP Completas + Watcher en Servidor:
----      - Fusiona `rustaceanvim.config.server.create_client_capabilities()` con
----        `blink.cmp` (sin sobrescribir `resolveSupport`) e incluye `debugSingle`.
----      - Desactiva `didChangeWatchedFiles.dynamicRegistration` en el cliente y
----        delega la vigilancia a `files.watcher = "server"` con `files.exclude`.
----   4. Blindaje de `rustup` + `codelldb` (`liblldb`) + Runner `Snacks.terminal`:
----      - Resuelve el shim de `rustup` en ~0.01 ms con `--log-file` para `:RustLsp logFile`
----        y diagnóstico asíncrono en `on_exit` si falta el componente en el toolchain.
----      - Blinda `codelldb` frente a `mason-nvim-dap` para preservar `liblldb`.
----      - Runner Cargo en `Snacks.terminal` (`count = 4`), inyección automática de
----        `.env` (RA/Runner/DAP), toggle `SQLX_OFFLINE`, selector de target `rustup`
----        (`<leader>Rt`) e indicador `🦀 Cargo` en Lualine.
+---   1. Gobernanza de CPU, Paralelismo y Arranque 0 ms:
+---      - Cero llamadas a `tempname()` o carga de módulos en el startup global de Neovim.
+---      - `numThreads = "physical"` en el loop principal de `rust-analyzer 1.96+`,
+---        `cachePriming.enable = false`, `procMacro.processes = 2` y `CARGO_BUILD_JOBS`
+---        escalado al ~67 % de hilos lógicos (ej. 8 de 12), acelerando 2x `cargo check`
+---        sin saturar la UI ni el sistema operativo.
+---      - `lru.capacity = 256` e `imports` agrupados por `crate`/`self`.
+---   2. Diagnósticos Fluidos sin Tormenta de Escrituras a Disco:
+---      - Mientras editas: diagnósticos instantáneos Salsa en RAM (< 30 ms, 0 disco,
+---        0 procesos `rustc`, sin `update_in_insert` intrusivo).
+---      - Al guardar (`:w`) o cambiar de ventana/búfer (`auto-save.nvim`): ejecución de
+---        `flyCheck` (`cargo check -p <crate> --all-targets`), conmutable a `clippy`
+---        (`<leader>Rk`) o a modo Live Borrow-Check opcional (`<leader>Ru`).
+---      - `cargo.targetDir = true` y `buildScripts.rebuildOnSave = false` para aislar
+---        `target/rust-analyzer` sin bloquear `Cargo.lock` ni watchers externos.
+---   3. Capacidades LSP Perezosas + Watcher Nativo en Servidor:
+---      - Inyecta capacidades completas de `rustaceanvim` + `blink.cmp` + `debugSingle`
+---        sin despertar `blink.cmp` antes de `InsertEnter`.
+---      - Desactiva `didChangeWatchedFiles.dynamicRegistration` (evitando que Neovim
+---        vigile `target/` en Lua) y delega a `files.watcher = "server"` + `files.exclude`.
+---   4. Consistencia `.env` / `SQLX_OFFLINE` en los 4 Canales + Indicador O(1):
+---      - Sincroniza `.env` y `.env.local` (con detección real de `[workspace]` y caché
+---        por `mtime`) hacia `rust-analyzer`, `Snacks.terminal`, `neotest` y la fase de
+---        compilación previa + ejecución `codelldb` de `nvim-dap`.
+---      - Indicador `🦀 Cargo` en Lualine guiado por eventos `TermClose` en O(1).
 --- ============================================================================
 
 local uv = vim.uv or vim.loop
@@ -45,15 +37,36 @@ local uv = vim.uv or vim.loop
 --- `true` en Windows nativo para ajustar extensiones y rutas del sistema
 local is_windows = uv.os_uname().sysname:find("Windows") ~= nil
 
---- Paralelismo calibrado para evitar saturar todos los hilos lógicos (ej. 4 de 12 en i5-13420H)
+--- Paralelismo calibrado: núcleos físicos en RA + ~67 % de hilos lógicos para Cargo (ej. 8 de 12)
 local LOGICAL_CPUS = (type(uv.available_parallelism) == "function" and uv.available_parallelism()) or 8
-local OPTIMAL_THREADS = math.max(2, math.min(4, math.floor(LOGICAL_CPUS / 3)))
+local CARGO_JOBS = math.max(4, math.min(8, math.floor(LOGICAL_CPUS * 0.67)))
+local CACHE_PRIMING_THREADS = math.max(2, math.min(4, math.floor(LOGICAL_CPUS / 3)))
+local PROC_MACRO_PROCESSES = LOGICAL_CPUS >= 8 and 2 or 1
 
 --- Identificador dedicado en `Snacks.terminal` (1 = AGY, 2 = Kiro, 3 = Spring, 4 = Cargo)
 local CARGO_TERM_COUNT = 4
 
---- Ruta estable del archivo de log de `rust-analyzer` para `:RustLsp logFile` (<leader>RO)
-local RA_LOGFILE = vim.fn.tempname() .. "-rust-analyzer.log"
+---@type string|nil
+local ra_logfile_cached = nil
+
+--- Resuelve de forma 100 % perezosa la ruta del log de `rust-analyzer` (0 ms en startup global)
+---@return string
+local function get_ra_logfile()
+  if ra_logfile_cached then
+    return ra_logfile_cached
+  end
+  local ok_dir, log_dir = pcall(vim.fn.stdpath, "log")
+  if ok_dir and type(log_dir) == "string" and log_dir ~= "" then
+    pcall(vim.fn.mkdir, log_dir, "p")
+    local stat = uv.fs_stat(log_dir)
+    if stat and stat.type == "directory" then
+      ra_logfile_cached = vim.fs.joinpath(log_dir, "rust-analyzer.log")
+      return ra_logfile_cached
+    end
+  end
+  ra_logfile_cached = vim.fn.tempname() .. "-rust-analyzer.log"
+  return ra_logfile_cached
+end
 
 --- Patrones de claves sensibles para enmascarar en el inspector `.env` (<leader>Rv)
 local SENSITIVE_KEY_PATTERNS = {
@@ -175,10 +188,10 @@ local function resolve_rust_analyzer_binary()
   return "rust-analyzer"
 end
 
---- Capa 4 de Blindaje: Comando completo de `rust-analyzer` incluyendo `--log-file`
+--- Capa 4 de Blindaje: Comando completo de `rust-analyzer` incluyendo `--log-file` perezoso
 ---@return string[]
 local function resolve_rust_analyzer_cmd()
-  return { resolve_rust_analyzer_binary(), "--log-file", RA_LOGFILE }
+  return { resolve_rust_analyzer_binary(), "--log-file", get_ra_logfile() }
 end
 
 --- Verifica de forma asíncrona si un cierre inesperado de `rust-analyzer` se debe a un
@@ -207,10 +220,49 @@ local function audit_ra_unexpected_exit(code, signal)
 end
 
 --- ============================================================================
---- 2. Motor `.env` Automático para Cargo, `sqlx`, Runner (`Snacks`) y `nvim-dap`
+--- 2. Motor `.env` Automático (RA, `sqlx`, `Snacks`, `neotest` y `nvim-dap`)
 --- ============================================================================
 
---- Descubre la raíz del crate más cercano y la raíz superior del workspace Cargo
+---@type table<string, { mtime_key: string, is_workspace: boolean }>
+local manifest_workspace_cache = {}
+
+---@type table<string, { mtime_key: string, entries: { key: string, raw_val: string }[] }>
+local env_file_cache = {}
+
+--- Comprueba con caché por `mtime` si un `Cargo.toml` define una sección `[workspace]`
+---@param manifest_path string
+---@return boolean
+local function manifest_has_workspace(manifest_path)
+  local stat = uv.fs_stat(manifest_path)
+  if not stat or stat.type ~= "file" then
+    return false
+  end
+
+  local mtime_key = string.format("%d:%d:%d", stat.mtime.sec, stat.mtime.nsec, stat.size)
+  local cached = manifest_workspace_cache[manifest_path]
+  if cached and cached.mtime_key == mtime_key then
+    return cached.is_workspace
+  end
+
+  local ok, lines = pcall(vim.fn.readfile, manifest_path)
+  local is_ws = false
+  if ok and type(lines) == "table" then
+    for _, raw in ipairs(lines) do
+      if raw:match("^%s*%[%s*workspace%s*%]") or raw:match("^%s*%[%s*workspace%.") then
+        is_ws = true
+        break
+      end
+    end
+  end
+
+  manifest_workspace_cache[manifest_path] = {
+    mtime_key = mtime_key,
+    is_workspace = is_ws,
+  }
+  return is_ws
+end
+
+--- Descubre la raíz del crate más cercano y la raíz real del `[workspace]` Cargo
 ---@param start_path? string
 ---@return string|nil crate_root
 ---@return string|nil workspace_root
@@ -225,7 +277,7 @@ local function resolve_cargo_roots(start_path)
     end
   end
 
-  local manifests = vim.fs.find("Cargo.toml", { path = search_from, upward = true, limit = 5 })
+  local manifests = vim.fs.find("Cargo.toml", { path = search_from, upward = true, limit = 6 })
   if #manifests == 0 then
     if uv.fs_stat(search_from .. "/Cargo.toml") then
       return search_from, search_from
@@ -234,7 +286,13 @@ local function resolve_cargo_roots(start_path)
   end
 
   local crate_root = vim.fn.fnamemodify(manifests[1], ":p:h")
-  local workspace_root = vim.fn.fnamemodify(manifests[#manifests], ":p:h")
+  local workspace_root = crate_root
+  for i = #manifests, 2, -1 do
+    if manifest_has_workspace(manifests[i]) then
+      workspace_root = vim.fn.fnamemodify(manifests[i], ":p:h")
+      break
+    end
+  end
   return crate_root, workspace_root
 end
 
@@ -276,7 +334,7 @@ local function parse_dotenv_value(raw_val, current_vars)
   return val
 end
 
---- Parsea un archivo `.env` individual y acumula sus variables
+--- Parsea un archivo `.env` individual (cacheado en RAM por `mtime`) y acumula sus variables
 ---@param filepath string
 ---@param target_vars table<string, string>
 ---@param ordered_keys string[]
@@ -284,35 +342,50 @@ end
 local function parse_env_file(filepath, target_vars, ordered_keys)
   local stat = uv.fs_stat(filepath)
   if not stat or stat.type ~= "file" then
+    env_file_cache[filepath] = nil
     return 0
   end
 
-  local ok, lines = pcall(vim.fn.readfile, filepath)
-  if not ok or type(lines) ~= "table" then
-    return 0
-  end
+  local mtime_key = string.format("%d:%d:%d", stat.mtime.sec, stat.mtime.nsec, stat.size)
+  local cached = env_file_cache[filepath]
+  local entries = cached and cached.mtime_key == mtime_key and cached.entries or nil
 
-  local count = 0
-  for _, raw_line in ipairs(lines) do
-    local line = vim.trim(raw_line)
-    if line ~= "" and not vim.startswith(line, "#") then
-      if line:match("^export%s+") then
-        line = vim.trim(line:gsub("^export%s+", "", 1))
-      end
+  if not entries then
+    local ok, lines = pcall(vim.fn.readfile, filepath)
+    if not ok or type(lines) ~= "table" then
+      return 0
+    end
 
-      local key, raw_val = line:match("^([%a_][%w_%.%-]*)%s*=%s*(.*)$")
-      if key and raw_val then
-        local parsed_val = parse_dotenv_value(raw_val, target_vars)
-        if target_vars[key] == nil then
-          table.insert(ordered_keys, key)
+    entries = {}
+    for _, raw_line in ipairs(lines) do
+      local line = vim.trim(raw_line)
+      if line ~= "" and not vim.startswith(line, "#") then
+        if line:match("^export%s+") then
+          line = vim.trim(line:gsub("^export%s+", "", 1))
         end
-        target_vars[key] = parsed_val
-        count = count + 1
+
+        local key, raw_val = line:match("^([%a_][%w_%.%-]*)%s*=%s*(.*)$")
+        if key and raw_val then
+          table.insert(entries, { key = key, raw_val = raw_val })
+        end
       end
     end
+
+    env_file_cache[filepath] = {
+      mtime_key = mtime_key,
+      entries = entries,
+    }
   end
 
-  return count
+  for _, entry in ipairs(entries) do
+    local parsed_val = parse_dotenv_value(entry.raw_val, target_vars)
+    if target_vars[entry.key] == nil then
+      table.insert(ordered_keys, entry.key)
+    end
+    target_vars[entry.key] = parsed_val
+  end
+
+  return #entries
 end
 
 --- Carga `.env` y `.env.local` desde la raíz del workspace Cargo y el subdirectorio del crate
@@ -416,9 +489,49 @@ end
 --- 3. Capacidades LSP (`rustaceanvim` + `blink.cmp` + `debugSingle`)
 --- ============================================================================
 
+--- Capacidades estáticas equivalentes a `blink.cmp.get_lsp_capabilities(nil, false)`
+--- para evitar despertar `blink.cmp` en modo Normal antes de `InsertEnter`.
+local BLINK_STATIC_LSP_CAPS = {
+  textDocument = {
+    completion = {
+      completionItem = {
+        snippetSupport = true,
+        commitCharactersSupport = false,
+        documentationFormat = { "markdown", "plaintext" },
+        deprecatedSupport = true,
+        preselectSupport = false,
+        tagSupport = { valueSet = { 1 } },
+        insertReplaceSupport = true,
+        resolveSupport = {
+          properties = {
+            "documentation",
+            "detail",
+            "additionalTextEdits",
+            "command",
+            "data",
+          },
+        },
+        insertTextModeSupport = { valueSet = { 1 } },
+        labelDetailsSupport = true,
+      },
+      completionList = {
+        itemDefaults = {
+          "commitCharacters",
+          "editRange",
+          "insertTextFormat",
+          "insertTextMode",
+          "data",
+        },
+      },
+      contextSupport = true,
+      insertTextMode = 1,
+    },
+  },
+}
+
 --- Construye las capacidades LSP preservando TODAS las extensiones experimentales de
 --- `rustaceanvim`, añadiendo `rust-analyzer.debugSingle`, fusionando `blink.cmp` sin
---- sobrescribir `resolveSupport` y desactivando el watcher `inotify` del cliente.
+--- forzar su carga anticipada y desactivando el watcher `inotify` del cliente Lua.
 ---@return lsp.ClientCapabilities
 local function build_rust_capabilities()
   local ok_srv, server_cfg = pcall(require, "rustaceanvim.config.server")
@@ -434,13 +547,20 @@ local function build_rust_capabilities()
     capabilities.experimental.commands.commands = cmds
   end
 
-  local ok_blink, blink = pcall(require, "blink.cmp")
-  if ok_blink and type(blink.get_lsp_capabilities) == "function" then
-    local blink_caps = blink.get_lsp_capabilities(nil, false)
-    capabilities = vim.tbl_deep_extend("force", capabilities, blink_caps)
+  if package.loaded["blink.cmp"] then
+    local ok_blink, blink = pcall(require, "blink.cmp")
+    if ok_blink and type(blink.get_lsp_capabilities) == "function" then
+      capabilities = vim.tbl_deep_extend("force", capabilities, blink.get_lsp_capabilities(nil, false))
+    end
+  elseif not (_G.LazyVim and LazyVim.has) or LazyVim.has("blink.cmp") then
+    capabilities = vim.tbl_deep_extend("force", capabilities, BLINK_STATIC_LSP_CAPS)
   end
 
   capabilities.workspace = capabilities.workspace or {}
+  capabilities.workspace.fileOperations = vim.tbl_deep_extend("keep", capabilities.workspace.fileOperations or {}, {
+    didRename = true,
+    willRename = true,
+  })
   capabilities.workspace.didChangeWatchedFiles = capabilities.workspace.didChangeWatchedFiles or {}
   capabilities.workspace.didChangeWatchedFiles.dynamicRegistration = false
   return capabilities
@@ -533,8 +653,90 @@ local function install_dap_rust_dotenv_hook()
       cfg_copy.env = env_list
     end
 
-    return cfg_copy
+  return cfg_copy
   end
+end
+
+local rustacean_dap_build_dotenv_installed = false
+
+--- Inyecta variables `.env` y `SQLX_OFFLINE` durante el `cargo build --message-format=json`
+--- previo que ejecuta `rustaceanvim.dap.start` (evitando fallos de compilación en `sqlx::query!`)
+local function install_rustacean_dap_build_dotenv_hook()
+  if rustacean_dap_build_dotenv_installed then
+    return
+  end
+
+  local ok_rdap, rdap = pcall(require, "rustaceanvim.dap")
+  if not (ok_rdap and type(rdap) == "table" and type(rdap.start) == "function") then
+    return
+  end
+
+  rustacean_dap_build_dotenv_installed = true
+  local orig_start = rdap.start
+  rdap.start = function(args, verbose, callback, on_error)
+    local workdir = type(args) == "table" and (args.cwd or args.workspaceRoot) or nil
+    local dotenv = load_rust_dotenv(workdir)
+    local injected_keys = {}
+
+    if dotenv.root and #dotenv.keys > 0 then
+      for _, k in ipairs(dotenv.keys) do
+        if vim.env[k] == nil and dotenv.vars[k] ~= nil then
+          vim.env[k] = dotenv.vars[k]
+          table.insert(injected_keys, k)
+        end
+      end
+    end
+
+    local ok_call, res = pcall(orig_start, args, verbose, callback, on_error)
+
+    -- `vim.system` clona el entorno en `uv.spawn` de forma síncrona antes de retornar
+    for _, k in ipairs(injected_keys) do
+      vim.env[k] = nil
+    end
+
+    if not ok_call then
+      error(res)
+    end
+    return res
+  end
+end
+
+--- Instala todos los hooks de depuración Rust (anti-EOF + `.env` en compilación y ejecución DAP)
+local function ensure_rust_dap_hooks()
+  install_codelldb_eof_fix()
+  install_dap_rust_dotenv_hook()
+  install_rustacean_dap_build_dotenv_hook()
+end
+
+--- Envuelve `rustaceanvim.neotest` para propagar `.env` y `SQLX_OFFLINE` a tests de Neotest
+---@param adapter table
+---@return table
+local function wrap_rustacean_neotest_adapter(adapter)
+  if type(adapter) ~= "table" or adapter._rust_dotenv_wrapped then
+    return adapter
+  end
+
+  local orig_build_spec = adapter.build_spec
+  if type(orig_build_spec) == "function" then
+    adapter._rust_dotenv_wrapped = true
+    adapter.build_spec = function(run_args)
+      if type(run_args) == "table" and run_args.strategy == "dap" then
+        ensure_rust_dap_hooks()
+      end
+
+      local spec = orig_build_spec(run_args)
+      if type(spec) == "table" then
+        local workdir = spec.cwd or (spec.context and spec.context.workspace_root) or nil
+        local dotenv = load_rust_dotenv(workdir)
+        if dotenv.root and #dotenv.keys > 0 then
+          spec.env = vim.tbl_extend("keep", spec.env or {}, dotenv.vars)
+        end
+      end
+      return spec
+    end
+  end
+
+  return adapter
 end
 
 --- Resuelve defensivamente las rutas de CodeLLDB (`codelldb` y `liblldb`) instaladas en Mason
@@ -564,8 +766,64 @@ local function resolve_codelldb_paths()
 end
 
 --- ============================================================================
---- 5. Runner Cargo en `Snacks.terminal` (`count = 4`) + Indicador en Lualine
+--- 5. Runner Cargo en `Snacks.terminal` (`count = 4`) + Indicador O(1) Lualine
 --- ============================================================================
+
+local CARGO_STATUS_TTL_NS = 500 * 1e6
+
+---@type { buf: integer|nil, job: integer|nil, active: boolean, last_check_ns: number }
+local cargo_runner_state = {
+  buf = nil,
+  job = nil,
+  active = false,
+  last_check_ns = 0,
+}
+
+--- Solicita un refresco no bloqueante de Lualine cuando cambia el estado del proceso Cargo
+local function refresh_lualine_async()
+  vim.schedule(function()
+    if package.loaded["lualine"] then
+      local ok, lualine = pcall(require, "lualine")
+      if ok and type(lualine.refresh) == "function" then
+        pcall(lualine.refresh)
+      end
+    end
+  end)
+end
+
+--- Registra en O(1) el búfer/job del Cargo Runner y engancha `TermClose` / `BufWipeout`
+---@param term? snacks.win
+local function track_cargo_terminal(term)
+  local buf = type(term) == "table" and term.buf or nil
+  if not buf or not vim.api.nvim_buf_is_valid(buf) then
+    return
+  end
+
+  local job = vim.b[buf].terminal_job_id
+  local running = job ~= nil and vim.fn.jobwait({ job }, 0)[1] == -1
+
+  cargo_runner_state.buf = buf
+  cargo_runner_state.job = job
+  cargo_runner_state.active = running
+  cargo_runner_state.last_check_ns = uv.hrtime()
+
+  if not vim.b[buf]._rust_cargo_tracked then
+    vim.b[buf]._rust_cargo_tracked = true
+    vim.api.nvim_create_autocmd({ "TermClose", "BufWipeout" }, {
+      buffer = buf,
+      callback = function()
+        if cargo_runner_state.buf == buf then
+          cargo_runner_state.active = false
+          cargo_runner_state.job = nil
+          cargo_runner_state.last_check_ns = uv.hrtime()
+          refresh_lualine_async()
+        end
+      end,
+    })
+  end
+
+  refresh_lualine_async()
+end
 
 --- Busca la instancia activa de la terminal de Cargo (`count = 4`) en `Snacks.terminal`
 ---@return snacks.win|nil
@@ -580,8 +838,11 @@ local function find_cargo_terminal()
   for _, term in ipairs(terms) do
     local buf = term.buf
     if buf and vim.api.nvim_buf_is_valid(buf) then
+      if term.opts and term.opts.count == CARGO_TERM_COUNT then
+        return term
+      end
       local meta = vim.b[buf].snacks_terminal
-      if (meta and meta.id == CARGO_TERM_COUNT) or (term.opts and term.opts.count == CARGO_TERM_COUNT) then
+      if meta and meta.id == CARGO_TERM_COUNT then
         return term
       end
     end
@@ -589,15 +850,45 @@ local function find_cargo_terminal()
   return nil
 end
 
---- Determina si el runner de Cargo tiene un proceso vivo en segundo plano (para Lualine)
+--- Determina en O(1) si el runner de Cargo tiene un proceso vivo en segundo plano (para Lualine)
 ---@return boolean
 local function cargo_runner_is_active()
-  local term = find_cargo_terminal()
-  if not term or not term.buf or not vim.api.nvim_buf_is_valid(term.buf) then
+  local now = uv.hrtime()
+  if cargo_runner_state.last_check_ns ~= 0 and (now - cargo_runner_state.last_check_ns) < CARGO_STATUS_TTL_NS then
+    if not cargo_runner_state.active then
+      return false
+    end
+    local buf = cargo_runner_state.buf
+    if buf and vim.api.nvim_buf_is_valid(buf) then
+      return true
+    end
+    cargo_runner_state.active = false
+    cargo_runner_state.buf = nil
+    cargo_runner_state.job = nil
     return false
   end
-  local job = vim.b[term.buf].terminal_job_id
-  return job ~= nil and vim.fn.jobwait({ job }, 0)[1] == -1
+
+  cargo_runner_state.last_check_ns = now
+
+  local buf = cargo_runner_state.buf
+  if buf and vim.api.nvim_buf_is_valid(buf) then
+    local job = cargo_runner_state.job or vim.b[buf].terminal_job_id
+    cargo_runner_state.job = job
+    cargo_runner_state.active = job ~= nil and vim.fn.jobwait({ job }, 0)[1] == -1
+    return cargo_runner_state.active
+  end
+
+  cargo_runner_state.buf = nil
+  cargo_runner_state.job = nil
+
+  local term = find_cargo_terminal()
+  if term then
+    track_cargo_terminal(term)
+    return cargo_runner_state.active
+  end
+
+  cargo_runner_state.active = false
+  return false
 end
 
 --- Detiene y destruye cualquier sesión previa del Cargo Runner
@@ -605,6 +896,10 @@ end
 local function stop_cargo_runner(notify_user)
   local term = find_cargo_terminal()
   if not term then
+    cargo_runner_state.buf = nil
+    cargo_runner_state.job = nil
+    cargo_runner_state.active = false
+    cargo_runner_state.last_check_ns = uv.hrtime()
     if notify_user then
       vim.notify("No hay ninguna terminal de Cargo Runner abierta.", vim.log.levels.INFO, {
         title = "🦀 Cargo Runner",
@@ -613,9 +908,10 @@ local function stop_cargo_runner(notify_user)
     return
   end
 
-  local was_running = cargo_runner_is_active()
+  local was_running = false
   if term.buf and vim.api.nvim_buf_is_valid(term.buf) then
     local job = vim.b[term.buf].terminal_job_id
+    was_running = job ~= nil and vim.fn.jobwait({ job }, 0)[1] == -1
     if job and was_running then
       pcall(vim.fn.jobstop, job)
     end
@@ -625,6 +921,12 @@ local function stop_cargo_runner(notify_user)
       term:destroy()
     end)
   end
+
+  cargo_runner_state.buf = nil
+  cargo_runner_state.job = nil
+  cargo_runner_state.active = false
+  cargo_runner_state.last_check_ns = uv.hrtime()
+  refresh_lualine_async()
 
   if notify_user then
     local msg = was_running and "Proceso Cargo detenido y terminal cerrada." or "Terminal de Cargo Runner cerrada."
@@ -637,6 +939,7 @@ local function toggle_cargo_runner()
   local existing = find_cargo_terminal()
   if existing then
     existing:toggle()
+    track_cargo_terminal(existing)
     return
   end
 
@@ -649,7 +952,7 @@ local function toggle_cargo_runner()
   local workdir = workspace_root or uv.cwd() or vim.fn.getcwd()
   local dotenv = load_rust_dotenv(workdir)
 
-  Snacks.terminal.toggle(nil, {
+  local term = Snacks.terminal.toggle(nil, {
     count = CARGO_TERM_COUNT,
     cwd = workdir,
     env = #dotenv.keys > 0 and dotenv.vars or nil,
@@ -661,6 +964,7 @@ local function toggle_cargo_runner()
       title_pos = "center",
     },
   })
+  track_cargo_terminal(term)
 end
 
 --- Executor personalizado de `rustaceanvim` integrado con `Snacks.terminal` y `.env`
@@ -683,7 +987,7 @@ local snacks_cargo_executor = {
     stop_cargo_runner(false)
 
     local short_label = table.concat(vim.list_slice(cmd_list, 1, math.min(#cmd_list, 4)), " ")
-    Snacks.terminal.open(cmd_list, {
+    local term = Snacks.terminal.open(cmd_list, {
       count = CARGO_TERM_COUNT,
       cwd = workdir,
       env = next(merged_env) ~= nil and merged_env or nil,
@@ -698,6 +1002,7 @@ local snacks_cargo_executor = {
         title_pos = "center",
       },
     })
+    track_cargo_terminal(term)
   end,
 }
 
@@ -848,8 +1153,24 @@ local function pick_rustup_target(bufnr)
         mutate_ra_settings(bufnr, function(ra)
           ra.cargo = ra.cargo or {}
           ra.cargo.target = choice.target
-          return string.format("Target activo: %s (re-analizando crate)", choice.target or "host nativo")
-        end, true)
+          return string.format("Target activo: %s (recargando workspace y proc-macros)", choice.target or "host nativo")
+        end, false)
+
+        vim.defer_fn(function()
+          local ok_refresh, reload_ws = pcall(require, "rustaceanvim.commands.workspace_refresh")
+          if ok_refresh and type(reload_ws) == "function" then
+            pcall(reload_ws, { silent = true })
+          elseif vim.api.nvim_buf_is_valid(bufnr) then
+            vim.api.nvim_buf_call(bufnr, function()
+              pcall(vim.cmd.RustLsp, "reloadWorkspace")
+            end)
+          end
+          if vim.api.nvim_buf_is_valid(bufnr) then
+            vim.api.nvim_buf_call(bufnr, function()
+              pcall(vim.cmd.RustLsp, { "flyCheck", "run" })
+            end)
+          end
+        end, 120)
       end)
     end)
   end)
@@ -880,6 +1201,8 @@ local function toggle_sqlx_offline(bufnr)
 end
 
 local autosave_bridge_installed = false
+local live_flycheck_enabled = false
+local cargo_toml_reload_scheduled = false
 ---@type table<integer, uv.uv_timer_t>
 local live_flycheck_timers = {}
 
@@ -923,8 +1246,7 @@ local function is_autosave_enabled()
   return true
 end
 
---- Programa un guardado silencioso (`noautocmd lockmarks`, sin `rustfmt`) seguido de `flyCheck`
---- para que `rustc` (borrow checker, lifetimes y macros) reporte errores sin cambiar de búfer.
+--- Programa `flyCheck` (y escritura silenciosa solo si el usuario activó el modo Live `<leader>Ru`)
 ---@param buf integer
 ---@param delay_ms integer
 ---@param write_if_modified boolean
@@ -972,7 +1294,6 @@ local function schedule_live_flycheck(buf, delay_ms, write_if_modified)
         return
       end
 
-      -- Si el usuario está navegando el menú de autocompletado en Insert, posponer suavemente
       local mode = vim.api.nvim_get_mode().mode
       if mode:sub(1, 1) == "i" and is_completion_menu_open() then
         schedule_live_flycheck(buf, 600, write_if_modified)
@@ -980,8 +1301,8 @@ local function schedule_live_flycheck(buf, delay_ms, write_if_modified)
       end
 
       local wrote_to_disk = false
-      if write_if_modified and vim.bo[buf].modified then
-        if not is_autosave_enabled() then
+      if write_if_modified then
+        if not live_flycheck_enabled or not vim.bo[buf].modified or not is_autosave_enabled() then
           return
         end
         local bufname = vim.api.nvim_buf_get_name(buf)
@@ -993,7 +1314,7 @@ local function schedule_live_flycheck(buf, delay_ms, write_if_modified)
           vim.cmd("noautocmd lockmarks silent! write")
         end)
         wrote_to_disk = true
-      elseif not write_if_modified then
+      else
         wrote_to_disk = true
       end
 
@@ -1009,46 +1330,52 @@ local function schedule_live_flycheck(buf, delay_ms, write_if_modified)
   )
 end
 
---- Habilita `update_in_insert = true` exclusivamente en los namespaces de `rust-analyzer`
---- e instala triggers de inactividad / `InsertLeave` en el búfer `.rs` activo.
----@param client vim.lsp.Client
----@param bufnr integer
-local function setup_live_rust_diagnostics(client, bufnr)
+--- Ajusta `update_in_insert` en los namespaces push/pull de `rust-analyzer`
+---@param client vim.lsp.Client|nil
+---@param enable_in_insert boolean
+local function configure_ra_diagnostic_namespaces(client, enable_in_insert)
   if client and client.id and vim.lsp and vim.lsp.diagnostic then
     local push_ns = vim.lsp.diagnostic.get_namespace(client.id, false)
-    vim.diagnostic.config({ update_in_insert = true }, push_ns)
+    vim.diagnostic.config({ update_in_insert = enable_in_insert }, push_ns)
 
     local diag_cap = client.server_capabilities and client.server_capabilities.diagnosticProvider
     local pull_id = type(diag_cap) == "table" and diag_cap.identifier or nil
     local pull_ns = vim.lsp.diagnostic.get_namespace(client.id, true, pull_id)
-    vim.diagnostic.config({ update_in_insert = true }, pull_ns)
+    vim.diagnostic.config({ update_in_insert = enable_in_insert }, pull_ns)
   end
+end
+
+--- Configura los autocmds de diagnóstico de un búfer `.rs` según el estado de `live_flycheck_enabled`
+---@param client vim.lsp.Client|nil
+---@param bufnr integer
+local function setup_live_rust_diagnostics(client, bufnr)
+  configure_ra_diagnostic_namespaces(client, live_flycheck_enabled)
+  cancel_live_flycheck_timer(bufnr)
 
   local group = vim.api.nvim_create_augroup("RustLiveFlycheckBuf_" .. bufnr, { clear = true })
 
-  -- Al salir de modo Insertar (<Esc>) o editar en modo Normal (`dd`, `p`, `ciw`), verificar a los 300 ms
-  vim.api.nvim_create_autocmd({ "InsertLeave", "TextChanged" }, {
-    group = group,
-    buffer = bufnr,
-    callback = function()
-      if vim.bo[bufnr].modified then
-        schedule_live_flycheck(bufnr, 300, true)
-      end
-    end,
-  })
+  if live_flycheck_enabled then
+    vim.api.nvim_create_autocmd({ "InsertLeave", "TextChanged" }, {
+      group = group,
+      buffer = bufnr,
+      callback = function()
+        if vim.bo[bufnr].modified then
+          schedule_live_flycheck(bufnr, 350, true)
+        end
+      end,
+    })
 
-  -- Al pausar la escritura dentro de modo Insertar sin pulsar <Esc>, verificar a los 900 ms
-  vim.api.nvim_create_autocmd("TextChangedI", {
-    group = group,
-    buffer = bufnr,
-    callback = function()
-      if vim.bo[bufnr].modified then
-        schedule_live_flycheck(bufnr, 900, true)
-      end
-    end,
-  })
+    vim.api.nvim_create_autocmd("TextChangedI", {
+      group = group,
+      buffer = bufnr,
+      callback = function()
+        if vim.bo[bufnr].modified then
+          schedule_live_flycheck(bufnr, 1000, true)
+        end
+      end,
+    })
+  end
 
-  -- Si el usuario guarda manualmente con `:w`, cancelar cualquier timer pendiente (checkOnSave ya actúa)
   vim.api.nvim_create_autocmd({ "BufWritePost", "BufWipeout" }, {
     group = group,
     buffer = bufnr,
@@ -1058,8 +1385,81 @@ local function setup_live_rust_diagnostics(client, bufnr)
   })
 end
 
---- Conecta `auto-save.nvim` (`noautocmd = true`) con `flyCheck` en `.rs` y recarga en `Cargo.toml`
---- sin ejecutar formateadores (`rustfmt`) ni provocar saltos de cursor.
+--- Alterna en caliente el modo Live Borrow-Check (auto-write + `cargo check` al pausar escritura)
+---@param bufnr integer
+local function toggle_live_flycheck(bufnr)
+  live_flycheck_enabled = not live_flycheck_enabled
+  local client = get_ra_client(bufnr) or get_ra_client(nil)
+  configure_ra_diagnostic_namespaces(client, live_flycheck_enabled)
+
+  for _, b in ipairs(vim.api.nvim_list_bufs()) do
+    if vim.api.nvim_buf_is_loaded(b) and vim.bo[b].filetype == "rust" then
+      setup_live_rust_diagnostics(client, b)
+    end
+  end
+
+  local msg = live_flycheck_enabled
+      and "Live Borrow-Check ACTIVADO (auto-write + cargo check al pausar escritura)"
+    or "Live Borrow-Check DESACTIVADO (Salsa en RAM al escribir; rustc al guardar o cambiar ventana)"
+  vim.notify(msg, vim.log.levels.INFO, { title = "🦀 Rust Diagnostics" })
+end
+
+--- Dispara recarga deduplicada de workspace cuando `Cargo.toml` se guarda con `:w` o `auto-save`
+local function trigger_cargo_workspace_reload()
+  if cargo_toml_reload_scheduled or not get_ra_client(nil) then
+    return
+  end
+  cargo_toml_reload_scheduled = true
+  vim.defer_fn(function()
+    cargo_toml_reload_scheduled = false
+    if get_ra_client(nil) then
+      local ok_refresh, reload_ws = pcall(require, "rustaceanvim.commands.workspace_refresh")
+      if ok_refresh and type(reload_ws) == "function" then
+        pcall(reload_ws, { silent = true })
+      end
+    end
+  end, 150)
+end
+
+--- Sincroniza `.env` / `.env.local` hacia `rust-analyzer` activo cuando el archivo se guarda
+---@param saved_filepath string
+local function sync_saved_dotenv_to_ra(saved_filepath)
+  local client = get_ra_client(nil)
+  if not client or saved_filepath == "" then
+    return
+  end
+
+  local saved_dir = vim.fn.fnamemodify(saved_filepath, ":p:h")
+  local root_dir = client.config and client.config.root_dir or nil
+  if root_dir and saved_dir ~= root_dir and not vim.startswith(saved_dir, root_dir .. "/") then
+    return
+  end
+
+  local dotenv = load_rust_dotenv(saved_dir)
+  if not dotenv.root then
+    return
+  end
+
+  local settings = vim.deepcopy(client.settings or client.config.settings or {})
+  settings["rust-analyzer"] = settings["rust-analyzer"] or {}
+  local ra = settings["rust-analyzer"]
+  ra.cargo = ra.cargo or {}
+
+  local next_extra_env = vim.tbl_extend("force", {}, dotenv.vars, {
+    CARGO_BUILD_JOBS = tostring(CARGO_JOBS),
+  })
+  if sqlx_offline_forced then
+    next_extra_env.SQLX_OFFLINE = "true"
+  end
+
+  ra.cargo.extraEnv = next_extra_env
+  client.settings = settings
+  client.config.settings = settings
+  client:notify("workspace/didChangeConfiguration", { settings = settings })
+end
+
+--- Conecta `auto-save.nvim` (`noautocmd = true`) y guardados manuales de `Cargo.toml` / `.env`
+--- con `flyCheck` y `rust-analyzer` sin ejecutar formateadores (`rustfmt`) ni saltar el cursor.
 local function setup_rust_autosave_bridge()
   if autosave_bridge_installed then
     return
@@ -1067,10 +1467,24 @@ local function setup_rust_autosave_bridge()
   autosave_bridge_installed = true
 
   local group = vim.api.nvim_create_augroup("RustAutoSaveBridge", { clear = true })
+
+  local function handle_aux_file_write(bufname)
+    local basename = vim.fn.fnamemodify(bufname, ":t")
+    if basename == "Cargo.toml" then
+      trigger_cargo_workspace_reload()
+      return true
+    end
+    if basename == ".env" or basename == ".env.local" then
+      sync_saved_dotenv_to_ra(bufname)
+      return true
+    end
+    return false
+  end
+
   vim.api.nvim_create_autocmd("User", {
     group = group,
     pattern = "AutoSaveWritePost",
-    desc = "Refresca diagnósticos Rust (Flycheck) y workspace Cargo tras guardado automático",
+    desc = "Refresca diagnósticos Rust (Flycheck), Cargo.toml y .env tras guardado automático",
     callback = function(ev)
       local buf = type(ev.data) == "table" and ev.data.saved_buffer or nil
       if not buf or not vim.api.nvim_buf_is_valid(buf) then
@@ -1078,23 +1492,23 @@ local function setup_rust_autosave_bridge()
       end
 
       local bufname = vim.api.nvim_buf_get_name(buf)
-      local basename = vim.fn.fnamemodify(bufname, ":t")
-
-      if basename == "Cargo.toml" then
-        if get_ra_client(nil) then
-          local ok_refresh, reload_ws = pcall(require, "rustaceanvim.commands.workspace_refresh")
-          if ok_refresh and type(reload_ws) == "function" then
-            vim.schedule(function()
-              pcall(reload_ws, { silent = true })
-            end)
-          end
-        end
+      if handle_aux_file_write(bufname) then
         return
       end
 
       if vim.bo[buf].filetype == "rust" then
-        schedule_live_flycheck(buf, 200, false)
+        schedule_live_flycheck(buf, 180, false)
       end
+    end,
+  })
+
+  vim.api.nvim_create_autocmd("BufWritePost", {
+    group = group,
+    pattern = { "Cargo.toml", ".env", ".env.local" },
+    desc = "Sincroniza Cargo.toml y .env con rust-analyzer al guardar manualmente (:w)",
+    callback = function(ev)
+      local bufname = vim.api.nvim_buf_get_name(ev.buf)
+      handle_aux_file_write(bufname)
     end,
   })
 end
@@ -1102,6 +1516,45 @@ end
 --- ============================================================================
 --- 7. Mapa de Atajos Contextuales (`.rs` y `Cargo.toml`) sin Colisiones LazyVim
 --- ============================================================================
+
+local rust_hover_guard_installed = false
+
+--- Asigna `K` contextual de `RustLsp` (acciones interactivas en Normal, tipo de rango en Visual)
+---@param bufnr integer
+local function bind_rust_hover(bufnr)
+  if not vim.api.nvim_buf_is_valid(bufnr) then
+    return
+  end
+  vim.keymap.set("n", "K", function()
+    vim.cmd.RustLsp({ "hover", "actions" })
+  end, { silent = true, buffer = bufnr, desc = "Hover con acciones interactivas (Rust)" })
+
+  vim.keymap.set("x", "K", function()
+    vim.cmd.RustLsp({ "hover", "range" })
+  end, { silent = true, buffer = bufnr, desc = "Hover de tipo del rango seleccionado (Rust)" })
+end
+
+--- Garantiza prioridad determinista de `K` en `.rs` tras `Snacks.util.lsp.on` de LazyVim
+local function ensure_rust_hover_guard()
+  if rust_hover_guard_installed then
+    return
+  end
+  rust_hover_guard_installed = true
+
+  local group = vim.api.nvim_create_augroup("RustSmartHoverGuard", { clear = true })
+  vim.api.nvim_create_autocmd("LspAttach", {
+    group = group,
+    callback = function(ev)
+      local client = vim.lsp.get_client_by_id(ev.data and ev.data.client_id)
+      if client and (client.name == "rust-analyzer" or client.name == "rust_analyzer") then
+        local buf = ev.buf
+        vim.schedule(function()
+          bind_rust_hover(buf)
+        end)
+      end
+    end,
+  })
+end
 
 --- Registra atajos contextuales de `RustLsp` exclusivos para búfers `.rs`
 --- (Preserva `<leader>cR` = Rename File y `<leader>dr` = DAP Toggle REPL)
@@ -1111,23 +1564,10 @@ local function register_rust_keymaps(bufnr)
     vim.keymap.set(mode, lhs, rhs, { silent = true, buffer = bufnr, desc = desc })
   end
 
-  local function bind_hover()
-    if not vim.api.nvim_buf_is_valid(bufnr) then
-      return
-    end
-    map("n", "K", function()
-      vim.cmd.RustLsp({ "hover", "actions" })
-    end, "Hover con acciones interactivas (Rust)")
+  ensure_rust_hover_guard()
+  bind_rust_hover(bufnr)
 
-    map("x", "K", function()
-      vim.cmd.RustLsp({ "hover", "range" })
-    end, "Hover de tipo del rango seleccionado (Rust)")
-  end
-
-  bind_hover()
-  vim.schedule(bind_hover)
-
-  -- Acciones de código, AST y navegación semántica
+  -- Acciones de código, AST, búsqueda estructural y navegación semántica
   map({ "n", "x" }, "<leader>Ra", function()
     vim.cmd.RustLsp("codeAction")
   end, "Acciones de código agrupadas (Rust)")
@@ -1147,6 +1587,10 @@ local function register_rust_keymaps(bufnr)
   map("n", "<leader>Rg", function()
     vim.cmd.RustLsp("relatedDiagnostics")
   end, "Saltar a diagnósticos relacionados (Rust)")
+
+  map("n", "<leader>RG", function()
+    vim.cmd.RustLsp("relatedTests")
+  end, "Saltar / ejecutar tests relacionados (Rust)")
 
   map("n", "<leader>Rc", function()
     vim.cmd.RustLsp("openCargo")
@@ -1172,6 +1616,10 @@ local function register_rust_keymaps(bufnr)
     vim.cmd.RustLsp("joinLines")
   end, "Unir líneas inteligentemente (Rust)")
 
+  map({ "n", "x" }, "<leader>Rs", function()
+    vim.cmd.RustLsp("ssr")
+  end, "Búsqueda y reemplazo estructural SSR (Rust)")
+
   map("n", "<leader>R[", function()
     vim.cmd.RustLsp({ "moveItem", "up" })
   end, "Mover ítem AST hacia arriba (Rust)")
@@ -1180,10 +1628,14 @@ local function register_rust_keymaps(bufnr)
     vim.cmd.RustLsp({ "moveItem", "down" })
   end, "Mover ítem AST hacia abajo (Rust)")
 
-  -- Ejecución (Snacks.terminal), Tests/Doctests y Depuración (CodeLLDB)
+  -- Ejecución rápida bajo el cursor, selectores Cargo, Tests y Depuración (CodeLLDB)
+  map("n", "<leader>RR", function()
+    vim.cmd.RustLsp("run")
+  end, "Ejecutar objetivo bajo el cursor (Rust Run)")
+
   map("n", "<leader>Rr", function()
     vim.cmd.RustLsp("runnables")
-  end, "Ejecutar binario (Cargo Runnables)")
+  end, "Selector de ejecutables (Cargo Runnables)")
 
   map("n", "<leader>Rl", function()
     vim.cmd.RustLsp({ "runnables", bang = true })
@@ -1191,21 +1643,24 @@ local function register_rust_keymaps(bufnr)
 
   map("n", "<leader>Rn", function()
     vim.cmd.RustLsp("testables")
-  end, "Ejecutar test / doctest (Cargo Testables)")
+  end, "Selector de tests / doctests (Cargo Testables)")
 
   map("n", "<leader>RN", function()
     vim.cmd.RustLsp({ "testables", bang = true })
   end, "Repetir último test / doctest (Cargo)")
 
+  map("n", "<leader>RB", function()
+    ensure_rust_dap_hooks()
+    vim.cmd.RustLsp("debug")
+  end, "Depurar objetivo bajo el cursor (Rust Debug)")
+
   map("n", "<leader>Rb", function()
-    install_codelldb_eof_fix()
-    install_dap_rust_dotenv_hook()
+    ensure_rust_dap_hooks()
     vim.cmd.RustLsp("debuggables")
-  end, "Depurar objetivo Cargo (Rust Debuggables)")
+  end, "Selector de objetivos depurables (Rust Debuggables)")
 
   map("n", "<leader>RL", function()
-    install_codelldb_eof_fix()
-    install_dap_rust_dotenv_hook()
+    ensure_rust_dap_hooks()
     vim.cmd.RustLsp({ "debuggables", bang = true })
   end, "Repetir última sesión de depuración (Rust)")
 
@@ -1230,7 +1685,7 @@ local function register_rust_keymaps(bufnr)
     vim.cmd.RustLsp("logFile")
   end, "Abrir log de rust-analyzer")
 
-  -- Controles manuales de Flycheck y perfiles de CPU / Features en caliente
+  -- Controles manuales de Flycheck y perfiles de CPU / Features / Live Mode en caliente
   map("n", "<leader>Rf", function()
     vim.cmd.RustLsp({ "flyCheck", "run" })
   end, "Ejecutar chequeo Cargo/Clippy ahora (Flycheck)")
@@ -1239,6 +1694,10 @@ local function register_rust_keymaps(bufnr)
     vim.cmd.RustLsp({ "flyCheck", "cancel" })
     vim.notify("Chequeo en segundo plano cancelado.", vim.log.levels.INFO, { title = "🦀 Rust Analyzer" })
   end, "Cancelar chequeo en segundo plano (Flycheck)")
+
+  map("n", "<leader>Ru", function()
+    toggle_live_flycheck(bufnr)
+  end, "Alternar Live Borrow-Check al escribir")
 
   map("n", "<leader>Rk", function()
     mutate_ra_settings(bufnr, function(ra)
@@ -1461,14 +1920,14 @@ return {
     "mfussenegger/nvim-dap",
     optional = true,
     opts = function()
-      install_dap_rust_dotenv_hook()
+      ensure_rust_dap_hooks()
       local ok_dap, dap = pcall(require, "dap")
       if ok_dap and dap.listeners and dap.listeners.before then
         dap.listeners.before.attach["rust_codelldb_eof"] = function()
-          install_codelldb_eof_fix()
+          ensure_rust_dap_hooks()
         end
         dap.listeners.before.launch["rust_codelldb_eof"] = function()
-          install_codelldb_eof_fix()
+          ensure_rust_dap_hooks()
         end
       end
     end,
@@ -1499,7 +1958,7 @@ return {
   -- ==========================================================================
   {
     "mrcjkb/rustaceanvim",
-    ft = { "rust", "toml" },
+    ft = { "rust" },
     opts = function(_, opts)
       setup_rust_autosave_bridge()
 
@@ -1519,13 +1978,16 @@ return {
 
       opts.server = opts.server or {}
       opts.server.cmd = resolve_rust_analyzer_cmd
-      opts.server.logfile = RA_LOGFILE
+      opts.server.logfile = get_ra_logfile()
       opts.server.capabilities = build_rust_capabilities()
 
       -- Reemplaza el `on_attach` del extra base de LazyVim para NO sobrescribir
       -- `<leader>cR` (Rename File) ni `<leader>dr` (DAP Toggle REPL).
       opts.server.on_attach = function(client, bufnr)
         check_mason_shadow_binary()
+        if package.loaded["dap"] then
+          ensure_rust_dap_hooks()
+        end
         setup_live_rust_diagnostics(client, bufnr)
         register_rust_keymaps(bufnr)
       end
@@ -1540,17 +2002,25 @@ return {
 
       opts.server.default_settings = opts.server.default_settings or {}
       local ra = vim.tbl_deep_extend("force", opts.server.default_settings["rust-analyzer"] or {}, {
-        -- 1. Límite explícito de hilos del loop principal y desactivación de cachePriming
-        numThreads = OPTIMAL_THREADS,
+        -- 1. Núcleos físicos en el loop principal de RA 1.96+ y desactivación de cachePriming
+        numThreads = "physical",
         cachePriming = {
           enable = false,
-          numThreads = OPTIMAL_THREADS,
+          numThreads = CACHE_PRIMING_THREADS,
         },
         lru = {
           capacity = 256,
         },
 
-        -- 2. Configuración de Cargo aislada, compatible con esquema RA 1.96+ y tests activos
+        -- 2. Auto-imports limpios y agrupados al completar con blink.cmp
+        imports = {
+          granularity = {
+            group = "crate",
+          },
+          prefix = "self",
+        },
+
+        -- 3. Configuración de Cargo aislada, compatible con esquema RA 1.96+ y tests activos
         cargo = {
           features = {},
           allTargets = true,
@@ -1560,11 +2030,11 @@ return {
             rebuildOnSave = false,
           },
           extraEnv = {
-            CARGO_BUILD_JOBS = tostring(OPTIMAL_THREADS),
+            CARGO_BUILD_JOBS = tostring(CARGO_JOBS),
           },
         },
 
-        -- 3. Flycheck rápido sobre el paquete actual (`cargo check -p <crate> --all-targets`)
+        -- 4. Flycheck rápido sobre el paquete actual (`cargo check -p <crate> --all-targets`)
         --    Alternable en caliente a `cargo clippy --no-deps` con <leader>Rk
         checkOnSave = true,
         check = {
@@ -1573,11 +2043,11 @@ return {
           allTargets = true,
           extraArgs = {},
           extraEnv = {
-            CARGO_BUILD_JOBS = tostring(OPTIMAL_THREADS),
+            CARGO_BUILD_JOBS = tostring(CARGO_JOBS),
           },
         },
 
-        -- 4. Diagnósticos instantáneos en memoria (incluye E0425 / tipos antes de guardar en disco)
+        -- 5. Diagnósticos instantáneos en memoria (incluye E0425 / tipos antes de guardar en disco)
         diagnostics = {
           enable = true,
           experimental = {
@@ -1585,9 +2055,13 @@ return {
           },
         },
 
-        -- 5. Soporte de macros procedurales (esencial para serde, tokio, sqlx, axum, clap)
+        -- 6. Soporte paralelo de macros procedurales (`serde`, `tokio`, `sqlx`, `axum`, `clap`)
         procMacro = {
           enable = true,
+          attributes = {
+            enable = true,
+          },
+          processes = PROC_MACRO_PROCESSES,
         },
 
         -- 6. Watcher nativo en servidor Rust usando la clave canónica `files.exclude`
@@ -1642,13 +2116,22 @@ return {
       ra.procMacro.ignored = vim.empty_dict()
       opts.server.default_settings["rust-analyzer"] = ra
 
-      -- Inyectar variables `.env` del workspace (ej. DATABASE_URL para sqlx::query!) por raíz
+      -- Inyectar variables `.env` del workspace y del sub-crate activo (ej. DATABASE_URL para sqlx::query!)
       opts.server.settings = function(project_root, default_settings)
         local merged = vim.deepcopy(default_settings or opts.server.default_settings)
         merged["rust-analyzer"] = merged["rust-analyzer"] or {}
         merged["rust-analyzer"].cargo = merged["rust-analyzer"].cargo or {}
 
-        local dotenv = load_rust_dotenv(project_root)
+        local dotenv_lookup = project_root
+        local active_buf = vim.api.nvim_buf_get_name(0)
+        if project_root and active_buf ~= "" then
+          local buf_dir = vim.fn.fnamemodify(active_buf, ":p:h")
+          if buf_dir == project_root or vim.startswith(buf_dir, project_root .. "/") then
+            dotenv_lookup = buf_dir
+          end
+        end
+
+        local dotenv = load_rust_dotenv(dotenv_lookup)
         if #dotenv.keys > 0 then
           merged["rust-analyzer"].cargo.extraEnv = vim.tbl_extend(
             "keep",
@@ -1715,6 +2198,42 @@ return {
         border = "rounded",
       },
     },
+    config = function(_, opts)
+      local crates = require("crates")
+      crates.setup(opts)
+
+      -- `crates.nvim` solo registra `BufRead Cargo.toml` internamente; extender a `BufNewFile`
+      local group = vim.api.nvim_create_augroup("RustCratesBufNewFile", { clear = true })
+      local function attach_new_cargo_toml(buf)
+        if not buf or not vim.api.nvim_buf_is_valid(buf) then
+          return
+        end
+        if opts.lsp and opts.lsp.enabled then
+          local ok_lsp, crates_lsp = pcall(require, "crates.lsp")
+          if ok_lsp and type(crates_lsp.start_server) == "function" then
+            crates_lsp.start_server()
+          end
+        else
+          register_crates_keymaps(buf)
+        end
+        crates.update(buf)
+      end
+
+      if vim.fn.expand("%:t") == "Cargo.toml" and vim.bo.buftype == "" then
+        local cur = vim.api.nvim_get_current_buf()
+        if uv.fs_stat(vim.api.nvim_buf_get_name(cur)) == nil then
+          attach_new_cargo_toml(cur)
+        end
+      end
+
+      vim.api.nvim_create_autocmd("BufNewFile", {
+        group = group,
+        pattern = "Cargo.toml",
+        callback = function(ev)
+          attach_new_cargo_toml(ev.buf)
+        end,
+      })
+    end,
   },
 
   -- ==========================================================================
@@ -1739,12 +2258,23 @@ return {
   },
 
   -- ==========================================================================
-  -- Testing con Neotest sin escaneo recursivo masivo de directorios al abrir
+  -- Testing con Neotest: orden seguro de carga + puente .env + filtro de dirs
   -- ==========================================================================
   {
     "nvim-neotest/neotest",
     optional = true,
     opts = function(_, opts)
+      if vim.g.rustaceanvim == nil then
+        pcall(function()
+          require("lazy").load({ plugins = { "rustaceanvim" } })
+        end)
+      end
+
+      local ok_adapter, rust_adapter = pcall(require, "rustaceanvim.neotest")
+      if ok_adapter and type(rust_adapter) == "table" then
+        wrap_rustacean_neotest_adapter(rust_adapter)
+      end
+
       opts.adapters = opts.adapters or {}
       opts.adapters["rustaceanvim.neotest"] = opts.adapters["rustaceanvim.neotest"] or {}
       opts.adapters["neotest-rust"] = nil
