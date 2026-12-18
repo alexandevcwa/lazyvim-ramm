@@ -15,7 +15,6 @@ local uv = vim.uv or vim.loop
 local STATUS_FILE = "/tmp/ag_status.json"
 local CHECK_INTERVAL_NS = 500 * 1e6 -- Limita verificaciones fs_stat a 1 cada 500ms
 local MAX_READ_BYTES = 4096
-local SPRING_TERM_COUNT = 3
 
 local cached_status = ""
 local last_mtime_key = nil
@@ -113,26 +112,12 @@ local function refresh_status()
   end)
 end
 
---- Verifica si el runner de Spring Boot (`count = 3` en `Snacks.terminal`) tiene un proceso activo
+--- Verifica en O(1) si el runner de Spring Boot (`lua/plugins/java.lua`) tiene un proceso activo
 ---@return boolean
 local function spring_boot_is_active()
-  if not _G.Snacks or not Snacks.terminal then
-    return false
-  end
-  local ok, terms = pcall(Snacks.terminal.list)
-  if not ok or type(terms) ~= "table" then
-    return false
-  end
-  for _, term in ipairs(terms) do
-    if term.opts and term.opts.count == SPRING_TERM_COUNT then
-      local buf = term.buf
-      if buf and vim.api.nvim_buf_is_valid(buf) then
-        local job = vim.b[buf].terminal_job_id
-        if job and vim.fn.jobwait({ job }, 0)[1] == -1 then
-          return true
-        end
-      end
-    end
+  local fn = _G._spring_runner_is_active
+  if type(fn) == "function" then
+    return fn()
   end
   return false
 end

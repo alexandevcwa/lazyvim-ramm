@@ -191,9 +191,10 @@ return {
           if vim.bo[buf].buftype == "terminal" then
             return { sources.terminal }
           end
-          -- En Rust, usar Treesitter nativo evita encolar peticiones RPC `documentSymbol`
-          -- hacia `rust-analyzer` al abrir el archivo o en cada movimiento del cursor.
-          if vim.bo[buf].ft == "rust" then
+          -- En Rust y Java, usar Treesitter nativo evita encolar/cancelar peticiones RPC `documentSymbol`
+          -- continuas hacia `rust-analyzer`, `jdtls` y `spring-boot` en cada refresco o movimiento del cursor.
+          local ft = vim.bo[buf].ft
+          if ft == "rust" or ft == "java" then
             return { sources.path, sources.treesitter }
           end
           return {
