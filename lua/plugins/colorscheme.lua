@@ -37,6 +37,7 @@ return {
         "dapui_watches",
         "dapui_console",
         "dap-repl",
+        "dbee",
       },
 
       -- Cohesión visual con la paleta nativa de Solarized Osaka (bordes cyan y títulos yellow)

@@ -46,6 +46,14 @@ return {
         return false
       end
 
+      -- En scratchpads de nvim-dbee (*/dbee/notes/*), respetar su carácter efímero inicial:
+      -- solo autoguardar notas que el usuario ya haya decidido persistir previamente con `:w`.
+      local norm_name = bufname:gsub("\\", "/")
+      if norm_name:find("/dbee/notes/", 1, true) then
+        local file_stat = uv.fs_stat(bufname)
+        return file_stat ~= nil and file_stat.type == "file"
+      end
+
       -- Evitar errores E212 si el directorio padre de un archivo nuevo aún no existe en disco
       local parent_dir = vim.fn.fnamemodify(bufname, ":p:h")
       local stat = uv.fs_stat(parent_dir)

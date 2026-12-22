@@ -160,8 +160,14 @@ return {
 
           local ft = vim.bo[buf].ft
           local name = vim.api.nvim_buf_get_name(buf)
-          -- Excluir paneles y consola terminal de `nvim-dap-ui` / `nvim-dap` para preservar sus winbars propios
-          if ft == "help" or ft == "dap-repl" or ft:match("^dapui_") or name:find("DAP Console", 1, true) then
+          -- Excluir paneles internos de `nvim-dap-ui` / `nvim-dap` y `nvim-dbee` para preservar sus winbars propios
+          if
+            ft == "help"
+            or ft == "dap-repl"
+            or ft:match("^dapui_")
+            or ft:match("^dbee")
+            or name:find("DAP Console", 1, true)
+          then
             return false
           end
 

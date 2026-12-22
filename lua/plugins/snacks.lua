@@ -46,6 +46,7 @@ return {
           { icon = " ", key = "r", desc = "Archivos Recientes", action = ":lua Snacks.dashboard.pick('oldfiles')" },
           { icon = "🚀 ", key = "a", desc = "Antigravity CLI (AGY)", action = function() vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<leader>ag", true, false, true), "m", false) end },
           { icon = "🤖 ", key = "k", desc = "Kiro CLI", action = function() vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<leader>kk", true, false, true), "m", false) end },
+          { icon = "🗄️ ", key = "d", desc = "Bases de Datos (DBee)", action = ":Dbee toggle" },
           { icon = " ", key = "c", desc = "Configuración Neovim", action = ":lua Snacks.dashboard.pick('files', {cwd = vim.fn.stdpath('config')})" },
           { icon = " ", key = "s", desc = "Restaurar Sesión", section = "session" },
           { icon = " ", key = "x", desc = "Lazy Extras", action = ":LazyExtras" },
@@ -65,6 +66,7 @@ return {
           include = {
             ".cargo",
             ".env*",
+            ".dbee.json",
             ".gitignore",
             ".dockerignore",
             ".github",
