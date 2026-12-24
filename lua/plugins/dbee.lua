@@ -53,11 +53,6 @@
 local uv = vim.uv or vim.loop
 local TITLE = "DBee"
 
---- Directorio local donde residen `sybase.go` y `sybase_driver.go` (0 I/O en startup)
-local THIS_PLUGIN_DIR = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h")
-local SYBASE_ADAPTER_DIR = THIS_PLUGIN_DIR .. "/dbee_adapters"
-local SYBASE_TDS_MOD_SPEC = "github.com/thda/tds@v0.1.7"
-
 --- Filetypes SQL donde se habilitan autocompletado de esquemas, formateo y linting
 local SQL_FILETYPES = { "sql", "mysql", "plsql" }
 
@@ -944,205 +939,6 @@ local function get_active_connection_fast()
   return nil
 end
 
--- ============================================================================
--- 4b. Compilador Staging en Go para SAP Sybase ASE 16 (`thda/tds` TDS 5.0)
--- ============================================================================
-
---- Verifica si el binario instalado de `dbee` incluye el driver `github.com/thda/tds`
----@return boolean supported, string detail
-local function check_sybase_binary_support()
-  local ok_inst, dbee_install = pcall(require, "dbee.install")
-  if not ok_inst or type(dbee_install.bin) ~= "function" then
-    return false, "Módulo dbee.install aún no disponible (ejecuta :Lazy sync)"
-  end
-  local bin_path = dbee_install.bin()
-  if vim.fn.executable(bin_path) ~= 1 then
-    return false, "Binario no instalado aún en " .. bin_path
-  end
-  if vim.fn.executable("go") ~= 1 then
-    return false, "Binario presente (Go no disponible en PATH para inspeccionar módulos)"
-  end
-
-  local res = vim.system({ "go", "version", "-m", bin_path }, { text = true }):wait()
-  if res.code == 0 and type(res.stdout) == "string" and res.stdout:find("github.com/thda/tds", 1, true) then
-    local ver = res.stdout:match("github%.com/thda/tds%s+([^\n%s]+)") or "integrado"
-    return true, string.format("Activo (`github.com/thda/tds %s` • TDS 5.0 Pure Go)", ver)
-  end
-  return false, "Binario upstream sin adaptador Sybase (ejecuta `:DbeeInstallSybase`)"
-end
-
---- Compila `nvim-dbee` en un clon Git *staging* temporal inyectando `sybase.go` y `sybase_driver.go`.
---- Preserva `vcs.revision` para `:checkhealth dbee` y deja intacto `lazy/nvim-dbee` para `:Lazy update`.
----@param opts? { sync?: boolean, cgo?: boolean }
-local function install_dbee_with_sybase(opts)
-  opts = opts or {}
-  local sybase_go = vim.fs.joinpath(SYBASE_ADAPTER_DIR, "sybase.go")
-  local sybase_drv_go = vim.fs.joinpath(SYBASE_ADAPTER_DIR, "sybase_driver.go")
-
-  if vim.fn.executable("go") ~= 1 or vim.fn.executable("git") ~= 1 or not uv.fs_stat(sybase_go) then
-    vim.notify(
-      "Go o Git no detectados; usando instalador precompilado estándar de nvim-dbee (sin Sybase ASE 16)",
-      vim.log.levels.WARN,
-      { title = TITLE }
-    )
-    require("dbee").install()
-    return
-  end
-
-  local dbee_install = require("dbee.install")
-  local go_src = dbee_install.source_path()
-  local plugin_repo = vim.fn.fnamemodify(go_src, ":h")
-  local install_dir = dbee_install.dir()
-  local install_bin = dbee_install.bin()
-  local tmp_bin = install_bin .. ".sybase.tmp"
-
-  vim.fn.mkdir(install_dir, "p")
-  local cache_base = vim.fs.joinpath(vim.fn.stdpath("cache"), "dbee")
-  vim.fn.mkdir(cache_base, "p")
-  local staging_repo = vim.fs.joinpath(
-    cache_base,
-    string.format("sybase-staging-%d-%d", vim.fn.getpid(), uv.hrtime())
-  )
-  local staging_dbee = vim.fs.joinpath(staging_repo, "dbee")
-
-  local function cleanup()
-    pcall(vim.fn.delete, staging_repo, "rf")
-    pcall(vim.fn.delete, tmp_bin)
-  end
-
-  local build_env = nil
-  if opts.cgo then
-    build_env = { CGO_ENABLED = "1" }
-  end
-
-  local function finalize_binary()
-    pcall(uv.fs_chmod, tmp_bin, 493) -- 0755 octal
-    local ok_ren, ren_err = uv.fs_rename(tmp_bin, install_bin)
-    if not ok_ren then
-      cleanup()
-      error("No se pudo mover el binario compilado a " .. install_bin .. ": " .. tostring(ren_err))
-    end
-    cleanup()
-  end
-
-  local function inject_adapter_sources()
-    local dst_adapters = vim.fs.joinpath(staging_dbee, "adapters")
-    assert(uv.fs_copyfile(sybase_go, vim.fs.joinpath(dst_adapters, "sybase.go")))
-    assert(uv.fs_copyfile(sybase_drv_go, vim.fs.joinpath(dst_adapters, "sybase_driver.go")))
-
-    -- Declarar `github.com/thda/tds v0.1.7` + hashes verificados en go.mod / go.sum de staging
-    -- para permitir compilación 100 % offline desde la caché local de Go sin consultar proxy.golang.org
-    local gomod_path = vim.fs.joinpath(staging_dbee, "go.mod")
-    local gosum_path = vim.fs.joinpath(staging_dbee, "go.sum")
-    vim.fn.writefile({ "", "require github.com/thda/tds v0.1.7" }, gomod_path, "a")
-    vim.fn.writefile({
-      "github.com/mattn/go-runewidth v0.0.4/go.mod h1:LwmH8dsx7+W8Uxz3IHJYH5QSwggIsqBzpuz5H//U1FU=",
-      "github.com/thda/tds v0.1.7 h1:s29kbnJK0agL3ps85A/sb9XS2uxgKF5UJ6AZjbyqXX4=",
-      "github.com/thda/tds v0.1.7/go.mod h1:isLIF1oZdXfkqVMJM8RyNrsjlHPlTKnPlnsBs7ngZcM=",
-      "github.com/xo/tblfmt v0.0.0-20190609041254-28c54ec42ce8/go.mod h1:3U5kKQdIhwACye7ml3acccHmjGExY9WmUGU7rnDWgv0=",
-      "golang.org/x/crypto v0.0.0-20190701094942-4def268fd1a4/go.mod h1:yigFU9vqHzYiE8UmvKecakEJjdnWj3jj499lnFckfCI=",
-      "golang.org/x/sys v0.0.0-20190801041406-cbf593c0f2f3/go.mod h1:h1NjWce9XRLGQEsW7wpKNCjG9DtNlClVuFLEZdDNbEs=",
-      "golang.org/x/tools v0.0.0-20190802003818-e9bb7d36c060/go.mod h1:jcCCGcm9btYwXyDqrUWc6MKQKKGJCWEQ3AfLSRIbEuI=",
-    }, gosum_path, "a")
-  end
-
-  -- Modo síncrono: usado por el hook `build` de `lazy.nvim` para que `:Lazy sync` espere el resultado real
-  if opts.sync then
-    local r1 = vim.system({ "git", "clone", "--quiet", "--no-hardlinks", plugin_repo, staging_repo }, { text = true }):wait()
-    if r1.code ~= 0 then
-      cleanup()
-      error("[dbee-sybase] Error al clonar staging repo: " .. (r1.stderr or ""))
-    end
-
-    local ok_cp, cp_err = pcall(inject_adapter_sources)
-    if not ok_cp then
-      cleanup()
-      error("[dbee-sybase] Error al inyectar sybase.go: " .. tostring(cp_err))
-    end
-
-    -- Intentar compilación rápida desde caché local primero; si faltan módulos, ejecutar `go get` y reintentar
-    local r_build = vim.system({ "go", "build", "-C", staging_dbee, "-o", tmp_bin }, { text = true, env = build_env }):wait()
-    if r_build.code ~= 0 then
-      local r_get = vim.system({ "go", "get", "-C", staging_dbee, SYBASE_TDS_MOD_SPEC }, { text = true }):wait()
-      if r_get.code ~= 0 then
-        cleanup()
-        error("[dbee-sybase] Error en go get thda/tds: " .. (r_get.stderr or r_build.stderr or ""))
-      end
-      r_build = vim.system({ "go", "build", "-C", staging_dbee, "-o", tmp_bin }, { text = true, env = build_env }):wait()
-      if r_build.code ~= 0 then
-        cleanup()
-        error("[dbee-sybase] Error en go build: " .. (r_build.stderr or ""))
-      end
-    end
-
-    finalize_binary()
-    return
-  end
-
-  -- Modo asíncrono no bloqueante: usado desde comandos interactivos `:DbeeInstallSybase`, `:DbeeInstallGo`, `:DbeeInstallCgo`
-  vim.notify(
-    "Compilando backend Go de nvim-dbee con soporte nativo SAP Sybase ASE 16 (TDS 5.0)...",
-    vim.log.levels.INFO,
-    { title = TITLE }
-  )
-
-  vim.system({ "git", "clone", "--quiet", "--no-hardlinks", plugin_repo, staging_repo }, { text = true }, function(r1)
-    if r1.code ~= 0 then
-      vim.schedule(function()
-        cleanup()
-        vim.notify("Falló git clone de staging: " .. (r1.stderr or ""), vim.log.levels.ERROR, { title = TITLE })
-      end)
-      return
-    end
-
-    local ok_cp, cp_err = pcall(inject_adapter_sources)
-    if not ok_cp then
-      vim.schedule(function()
-        cleanup()
-        vim.notify("Falló copia de adaptador Sybase: " .. tostring(cp_err), vim.log.levels.ERROR, { title = TITLE })
-      end)
-      return
-    end
-
-    local function finish_async_build(res_build)
-      vim.schedule(function()
-        if res_build.code ~= 0 then
-          cleanup()
-          vim.notify("Falló go build de dbee: " .. (res_build.stderr or ""), vim.log.levels.ERROR, { title = TITLE })
-          return
-        end
-        local ok_fin, fin_err = pcall(finalize_binary)
-        if not ok_fin then
-          vim.notify(tostring(fin_err), vim.log.levels.ERROR, { title = TITLE })
-          return
-        end
-        vim.notify(
-          "✅ Binario nvim-dbee compilado con soporte SAP Sybase ASE 16 (`sybase` / `ase` / `tds`)",
-          vim.log.levels.INFO,
-          { title = TITLE }
-        )
-      end)
-    end
-
-    vim.system({ "go", "build", "-C", staging_dbee, "-o", tmp_bin }, { text = true, env = build_env }, function(r_fast)
-      if r_fast.code == 0 then
-        finish_async_build(r_fast)
-        return
-      end
-      vim.system({ "go", "get", "-C", staging_dbee, SYBASE_TDS_MOD_SPEC }, { text = true }, function(r_get)
-        if r_get.code ~= 0 then
-          vim.schedule(function()
-            cleanup()
-            vim.notify("Falló go get thda/tds: " .. (r_get.stderr or r_fast.stderr or ""), vim.log.levels.ERROR, { title = TITLE })
-          end)
-          return
-        end
-        vim.system({ "go", "build", "-C", staging_dbee, "-o", tmp_bin }, { text = true, env = build_env }, finish_async_build)
-      end)
-    end)
-  end)
-end
-
 --- Ejecuta la selección visual activa o el búfer SQL actual contra la conexión activa de DBee
 local function execute_sql_context()
   local mode = vim.fn.mode()
@@ -1162,7 +958,7 @@ local function execute_sql_context()
 
   query = vim.trim(query)
   if query == "" then
-    vim.notify("No hay ninguna sentencia SQL para ejecutar en la selección o búfer actual", vim.log.levels.WARN, {
+    vim.notify("No SQL statement to execute in the current selection or buffer", vim.log.levels.WARN, {
       title = TITLE,
     })
     return
@@ -1176,7 +972,7 @@ local function execute_sql_context()
   local active = get_active_connection_fast()
   if not active then
     vim.notify(
-      "Selecciona primero una conexión activa en el Drawer de DBee pulsando <Enter>",
+      "Select an active connection in the DBee Drawer first by pressing <Enter>",
       vim.log.levels.WARN,
       { title = TITLE }
     )
@@ -1185,7 +981,7 @@ local function execute_sql_context()
 
   local ok_exec, err = pcall(dbee.execute, query)
   if not ok_exec then
-    vim.notify("Error al ejecutar consulta en DBee: " .. tostring(err), vim.log.levels.ERROR, { title = TITLE })
+    vim.notify("Error executing query in DBee: " .. tostring(err), vim.log.levels.ERROR, { title = TITLE })
   end
 end
 
@@ -1195,19 +991,19 @@ local function export_results_interactive()
 
   ---@type { label: string, format: string, output: string, ext?: string }[]
   local choices = {
-    { label = "📋  Portapapeles │ Copiar resultado como JSON", format = "json", output = "yank" },
-    { label = "📋  Portapapeles │ Copiar resultado como CSV", format = "csv", output = "yank" },
-    { label = "📋  Portapapeles │ Copiar resultado como Tabla ASCII", format = "table", output = "yank" },
-    { label = "📄  Nuevo Búfer  │ Abrir resultado como JSON", format = "json", output = "buffer" },
-    { label = "📄  Nuevo Búfer  │ Abrir resultado como CSV", format = "csv", output = "buffer" },
-    { label = "📄  Nuevo Búfer  │ Abrir resultado como Tabla ASCII", format = "table", output = "buffer" },
-    { label = "💾  Archivo      │ Guardar resultado en archivo .json...", format = "json", output = "file", ext = "json" },
-    { label = "💾  Archivo      │ Guardar resultado en archivo .csv...", format = "csv", output = "file", ext = "csv" },
-    { label = "💾  Archivo      │ Guardar resultado en archivo .txt (Tabla)...", format = "table", output = "file", ext = "txt" },
+    { label = "📋  Clipboard  │ Copy result as JSON", format = "json", output = "yank" },
+    { label = "📋  Clipboard  │ Copy result as CSV", format = "csv", output = "yank" },
+    { label = "📋  Clipboard  │ Copy result as ASCII Table", format = "table", output = "yank" },
+    { label = "📄  New Buffer │ Open result as JSON", format = "json", output = "buffer" },
+    { label = "📄  New Buffer │ Open result as CSV", format = "csv", output = "buffer" },
+    { label = "📄  New Buffer │ Open result as ASCII Table", format = "table", output = "buffer" },
+    { label = "💾  File       │ Save result to .json file...", format = "json", output = "file", ext = "json" },
+    { label = "💾  File       │ Save result to .csv file...", format = "csv", output = "file", ext = "csv" },
+    { label = "💾  File       │ Save result to .txt file (Table)...", format = "table", output = "file", ext = "txt" },
   }
 
   vim.ui.select(choices, {
-    prompt = "🗄️  Exportar Resultados de DBee:",
+    prompt = "🗄️  Export DBee Results:",
     format_item = function(item)
       return item.label
     end,
@@ -1222,7 +1018,7 @@ local function export_results_interactive()
         resolve_project_root(),
         string.format("dbee_export_%s.%s", os.date("%Y%m%d_%H%M%S"), choice.ext)
       )
-      local target_path = vim.fn.input("Guardar exportación en: ", default_path, "file")
+      local target_path = vim.fn.input("Save export to: ", default_path, "file")
       if vim.trim(target_path) == "" then
         return
       end
@@ -1234,7 +1030,7 @@ local function export_results_interactive()
     local ok, err = pcall(dbee.store, choice.format, choice.output, store_opts)
     if not ok then
       vim.notify(
-        "No fue posible exportar (verifica que exista un resultado activo): " .. tostring(err),
+        "Unable to export (make sure there is an active result): " .. tostring(err),
         vim.log.levels.WARN,
         { title = TITLE }
       )
@@ -1243,12 +1039,12 @@ local function export_results_interactive()
 
     if choice.output == "yank" then
       vim.notify(
-        string.format("Resultado copiado al portapapeles en formato %s", choice.format:upper()),
+        string.format("Result copied to clipboard as %s", choice.format:upper()),
         vim.log.levels.INFO,
         { title = TITLE }
       )
     elseif choice.output == "file" then
-      vim.notify("Resultado guardado en: " .. store_opts.extra_arg, vim.log.levels.INFO, { title = TITLE })
+      vim.notify("Result saved to: " .. store_opts.extra_arg, vim.log.levels.INFO, { title = TITLE })
     end
   end)
 end
@@ -1292,7 +1088,7 @@ local function reload_dbee_sources()
 
   local count = #discover_dotenv_connections()
   vim.notify(
-    string.format("Fuentes DBee recargadas (%d conexión(es) detectada(s) en .env)", count),
+    string.format("DBee sources reloaded (%d connection(s) detected in .env)", count),
     vim.log.levels.INFO,
     { title = TITLE }
   )
@@ -1311,25 +1107,19 @@ local function open_or_create_workspace_dbee_json()
       "[",
       "  {",
       '    "id": "local_postgres",',
-      '    "name": "PostgreSQL Local (Template Seguro)",',
+      '    "name": "Local PostgreSQL (Safe Template)",',
       '    "type": "postgres",',
       '    "url": "postgres://{{ env \\"DB_USER\\" }}:{{ env \\"DB_PASSWORD\\" }}@localhost:5432/{{ env \\"DB_NAME\\" }}?sslmode=disable"',
       "  },",
       "  {",
       '    "id": "local_mysql",',
-      '    "name": "MySQL Local (DSN Go TCP)",',
+      '    "name": "Local MySQL (Go TCP DSN)",',
       '    "type": "mysql",',
       '    "url": "{{ env \\"DB_USER\\" }}:{{ env \\"DB_PASSWORD\\" }}@tcp(127.0.0.1:3306)/{{ env \\"DB_NAME\\" }}?parseTime=true"',
       "  },",
       "  {",
-      '    "id": "local_sybase_ase16",',
-      '    "name": "SAP Sybase ASE 16 (TDS 5.0 Nativo)",',
-      '    "type": "sybase",',
-      '    "url": "tds://{{ env \\"SYBASE_USER\\" }}:{{ env \\"SYBASE_PASSWORD\\" }}@localhost:5000/{{ env \\"SYBASE_DB\\" }}?charset=utf8&encryptPassword=try"',
-      "  },",
-      "  {",
       '    "id": "local_sqlite",',
-      '    "name": "SQLite Proyecto",',
+      '    "name": "Project SQLite",',
       '    "type": "sqlite",',
       '    "url": "' .. vim.fs.joinpath(root, "dev.sqlite3"):gsub("\\", "/") .. '"',
       "  }",
@@ -1338,14 +1128,14 @@ local function open_or_create_workspace_dbee_json()
     vim.api.nvim_buf_set_lines(0, 0, -1, false, template)
     vim.bo[0].filetype = "json"
     vim.notify(
-      "Plantilla .dbee.json generada con helpers seguros {{ env \"...\" }}. Guárdala (:w) y pulsa <leader>Dr.",
+      "Generated .dbee.json template with safe {{ env \"...\" }} helpers. Save (:w) and press <leader>Dr.",
       vim.log.levels.INFO,
       { title = TITLE }
     )
   end
 end
 
---- Abre una ventana flotante inspeccionando todas las fuentes y conexiones (con secretos ocultos)
+--- Open a floating window inspecting all sources and connections (with masked secrets)
 local function inspect_dbee_connections()
   local root = resolve_project_root()
   local dotenv = load_project_dotenv(root)
@@ -1354,30 +1144,23 @@ local function inspect_dbee_connections()
   local persistence_file = vim.fs.joinpath(vim.fn.stdpath("state"), "dbee", "persistence.json")
   local active = get_active_connection_fast()
 
-  local sybase_ok, sybase_detail = check_sybase_binary_support()
-
   local lines = {
-    "# 🗄️ Estado de Fuentes y Conexiones (`nvim-dbee`)",
+    "# 🗄️ Sources and Connections Status (`nvim-dbee`)",
     "",
-    string.format("- **Raíz del proyecto**: `%s`", root),
+    string.format("- **Project root**: `%s`", root),
     string.format(
-      "- **Conexión activa en sesión**: %s",
-      active and string.format("`%s` (`%s`)", active.name, active.type or "db") or "_Ninguna seleccionada (abre `<leader>DD` y pulsa `<CR>`)_"
+      "- **Active session connection**: %s",
+      active and string.format("`%s` (`%s`)", active.name, active.type or "db") or "_None selected (open `<leader>DD` and press `<CR>`)_"
     ),
+    string.format("- **Global persistence (XDG State)**: `%s`", persistence_file),
     string.format(
-      "- **Adaptador SAP Sybase ASE 16**: %s %s",
-      sybase_ok and "✅" or "⚠️",
-      sybase_detail
-    ),
-    string.format("- **Persistencia global (XDG State)**: `%s`", persistence_file),
-    string.format(
-      "- **Variable `DBEE_CONNECTIONS`**: %s",
-      (vim.env.DBEE_CONNECTIONS and vim.env.DBEE_CONNECTIONS ~= "") and "Definida en entorno" or "_No definida_"
+      "- **`DBEE_CONNECTIONS` variable**: %s",
+      (vim.env.DBEE_CONNECTIONS and vim.env.DBEE_CONNECTIONS ~= "") and "Set in environment" or "_Not set_"
     ),
     "",
     "---",
     "",
-    string.format("## 🔐 Conexiones Autodetectadas desde `.env` (%d)", #discovered),
+    string.format("## 🔐 Auto-detected Connections from `.env` (%d)", #discovered),
   }
 
   if #dotenv.files > 0 then
@@ -1385,23 +1168,23 @@ local function inspect_dbee_connections()
     for _, f in ipairs(dotenv.files) do
       rels[#rels + 1] = "`" .. vim.fn.fnamemodify(f, ":t") .. "`"
     end
-    lines[#lines + 1] = "Archivos leídos: " .. table.concat(rels, ", ")
+    lines[#lines + 1] = "Files read: " .. table.concat(rels, ", ")
     lines[#lines + 1] = ""
   end
 
   if #discovered == 0 then
-    lines[#lines + 1] = "_No se encontraron variables `DATABASE_URL`, `SPRING_DATASOURCE_URL`, `REDIS_URL`, etc._"
+    lines[#lines + 1] = "_No `DATABASE_URL`, `SPRING_DATASOURCE_URL`, `REDIS_URL`, etc. variables found._"
   else
     for _, conn in ipairs(discovered) do
       lines[#lines + 1] = string.format("- **%s** (`%s`)", conn.name, conn.type)
-      lines[#lines + 1] = string.format("  - DSN normalizado: `%s`", mask_connection_url(conn.url))
+      lines[#lines + 1] = string.format("  - Normalized DSN: `%s`", mask_connection_url(conn.url))
     end
   end
 
   lines[#lines + 1] = ""
-  lines[#lines + 1] = "## 📁 Archivos `.dbee.json` del Proyecto"
+  lines[#lines + 1] = "## 📁 Project `.dbee.json` Files"
   if #ws_files == 0 then
-    lines[#lines + 1] = "_Ninguno en este directorio (usa `<leader>Dn` para generar una plantilla segura con `{{ env }}`)._"
+    lines[#lines + 1] = "_None in this directory (use `<leader>Dn` to generate a safe template with `{{ env }}`)._"
   else
     for _, wf in ipairs(ws_files) do
       lines[#lines + 1] = "- `" .. wf .. "`"
@@ -1409,56 +1192,53 @@ local function inspect_dbee_connections()
   end
 
   lines[#lines + 1] = ""
-  lines[#lines + 1] = "> Pulsa `q` o `<Esc>` para cerrar este inspector."
+  lines[#lines + 1] = "> Press `q` or `<Esc>` to close this inspector."
 
-  open_markdown_float("🗄️ Inspector DBee (Credenciales Enmascaradas)", lines)
+  open_markdown_float("🗄️ DBee Inspector (Masked Credentials)", lines)
 end
 
---- Muestra una guía rápida flotante con los atajos globales `<leader>D` y nativos de cada panel
+--- Show a floating cheatsheet with global `<leader>D` and panel-native keymaps
 local function show_dbee_cheatsheet()
   local lines = {
-    "# 🗄️ Guía Rápida de `nvim-dbee`",
+    "# 🗄️ `nvim-dbee` Quick Reference",
     "",
-    "## Atajos Globales (`<leader>D`)",
-    "- `<leader>DD` / `<leader>Dt` : Alternar interfaz completa de DBee",
-    "- `<leader>Do` / `<leader>Dc` : Abrir / Cerrar interfaz de DBee",
-    "- `<leader>De` (Normal/Visual): Ejecutar selección SQL o archivo `.sql` actual",
-    "- `<leader>Ds`                : Exportar resultados (JSON / CSV / Tabla -> Portapapeles, Búfer o Archivo)",
-    "- `<leader>Di`                : Inspeccionar conexiones detectadas (`.env` / `.dbee.json` con secretos ocultos)",
-    "- `<leader>Dn`                : Crear/abrir `.dbee.json` en el proyecto con plantillas seguras `{{ env }}`",
-    "- `<leader>Dr`                : Recargar fuentes dinámicas (`.env` / `.dbee.json`) y refrescar Drawer",
-    "- `<leader>Dh`                : Mostrar esta guía rápida",
+    "## Global Keymaps (`<leader>D`)",
+    "- `<leader>DD` / `<leader>Dt` : Toggle full DBee UI",
+    "- `<leader>Do` / `<leader>Dc` : Open / Close DBee UI",
+    "- `<leader>De` (Normal/Visual): Execute SQL selection or current `.sql` buffer",
+    "- `<leader>Ds`                : Export results (JSON / CSV / Table -> Clipboard, Buffer, or File)",
+    "- `<leader>Di`                : Inspect detected connections (`.env` / `.dbee.json` with masked secrets)",
+    "- `<leader>Dn`                : Create/open project `.dbee.json` with safe `{{ env }}` templates",
+    "- `<leader>Dr`                : Reload dynamic sources (`.env` / `.dbee.json`) and refresh Drawer",
+    "- `<leader>Dh`                : Show this quick reference",
     "",
-    "## Panel Izquierdo (`Drawer` — Árbol de Conexiones, Esquemas y Notas)",
-    "- `<CR>` (Enter) : Activar conexión / Abrir scratchpad / Ejecutar helper de tabla / Expandir nodo",
-    "- `o`            : Expandir o colapsar nodo del árbol",
-    "- `a`            : Añadir nueva conexión manual o crear nuevo scratchpad",
-    "- `cw`           : Editar conexión existente o renombrar scratchpad",
-    "- `dd`           : Eliminar conexión o scratchpad",
-    "- `r`            : Refrescar manualmente el árbol",
-    "- `?`            : Ver popup de atajos nativos del panel activo",
+    "## Left Panel (`Drawer` — Connections, Schemas, and Notes Tree)",
+    "- `<CR>` (Enter) : Activate connection / Open scratchpad / Run table helper / Expand node",
+    "- `o`            : Expand or collapse tree node",
+    "- `a`            : Add new manual connection or create new scratchpad",
+    "- `cw`           : Edit existing connection or rename scratchpad",
+    "- `dd`           : Delete connection or scratchpad",
+    "- `r`            : Manually refresh the tree",
+    "- `?`            : Show popup of native keymaps for the active panel",
     "",
-    "## Panel Superior Derecho (`Editor` — Scratchpads SQL con `blink.cmp`)",
-    "- `BB` (Visual)  : Ejecutar **únicamente** el bloque SQL seleccionado (práctica recomendada)",
-    "- `BB` (Normal)  : Ejecutar **todo** el contenido del scratchpad actual",
-    "- `:w`           : Persistir en disco un scratchpad temporal (una vez guardado, `auto-save` lo mantiene al día)",
+    "## Top Right Panel (`Editor` — SQL Scratchpads with `blink.cmp`)",
+    "- `BB` (Visual)  : Execute **only** the selected SQL block (recommended)",
+    "- `BB` (Normal)  : Execute the **entire** current scratchpad",
+    "- `:w`           : Persist a temporary scratchpad to disk (once saved, `auto-save` keeps it updated)",
     "",
-    "## Panel Inferior Derecho (`Result` — Tabla Paginada de Resultados)",
-    "- `L` / `H`      : Ir a la página siguiente / página anterior de resultados",
-    "- `yaj` / `yaJ`  : Copiar fila actual / todas las filas seleccionadas como **JSON**",
-    "- `yac` / `yaC`  : Copiar fila actual / todas las filas seleccionadas como **CSV**",
+    "## Bottom Right Panel (`Result` — Paginated Results Table)",
+    "- `L` / `H`      : Go to next page / previous page of results",
+    "- `yaj` / `yaJ`  : Copy current row / all selected rows as **JSON**",
+    "- `yac` / `yaC`  : Copy current row / all selected rows as **CSV**",
     "",
-    "## Plantillas Seguras Go y Soporte SAP Sybase ASE 16 (TDS 5.0)",
-    '- PostgreSQL          : `"postgres://{{ env \\"DB_USER\\" }}:{{ env \\"DB_PASS\\" }}@localhost:5432/app"`',
-    '- SAP Sybase ASE 16   : `"tds://{{ env \\"SYBASE_USER\\" }}:{{ env \\"SYBASE_PASS\\" }}@host:5000/dbname?charset=utf8&encryptPassword=try"` (`type = "sybase"`)',
-    '- Spring Boot Sybase  : Autodetecta `SPRING_DATASOURCE_URL=jdbc:sybase:Tds:host:5000/dbname` en `.env`',
-    '- Gestores de secretos: `"postgres://admin:{{ exec \\"pass show prod/db\\" }}@db.internal:5432/app"`',
-    "- Recompilar binario  : `:DbeeInstallSybase` (compila en staging preservando `:checkhealth dbee`)",
+    "## Safe Go Templates",
+    '- PostgreSQL    : `"postgres://{{ env \\"DB_USER\\" }}:{{ env \\"DB_PASS\\" }}@localhost:5432/app"`',
+    '- Secret manager: `"postgres://admin:{{ exec \\"pass show prod/db\\" }}@db.internal:5432/app"`',
     "",
-    "> Pulsa `q` o `<Esc>` para cerrar esta guía.",
+    "> Press `q` or `<Esc>` to close this guide.",
   }
 
-  open_markdown_float("🗄️ Guía de Atajos y Mejores Prácticas DBee", lines)
+  open_markdown_float("🗄️ DBee Keymaps & Best Practices", lines)
 end
 
 -- ============================================================================
@@ -1514,14 +1294,12 @@ return {
     cmd = {
       "Dbee",
       "DbeeCheatsheet",
-      "DbeeInstallSybase",
       "DbeeInstallGo",
       "DbeeInstallCgo",
       "DbeeReloadSources",
     },
     build = function()
-      -- Compila el backend Go en staging aislado inyectando soporte nativo SAP Sybase ASE 16 (TDS 5.0)
-      install_dbee_with_sybase({ sync = true })
+      require("dbee").install()
     end,
     keys = {
       {
@@ -1529,62 +1307,85 @@ return {
         function()
           require("dbee").toggle()
         end,
-        desc = "Alternar Interfaz DBee",
+        desc = "Toggle DBee UI",
       },
       {
         "<leader>Dt",
         function()
           require("dbee").toggle()
         end,
-        desc = "Alternar Interfaz DBee",
+        desc = "Toggle DBee UI",
       },
       {
         "<leader>Do",
         function()
           require("dbee").open()
         end,
-        desc = "Abrir Interfaz DBee",
+        desc = "Open DBee UI",
       },
       {
         "<leader>Dc",
         function()
           require("dbee").close()
         end,
-        desc = "Cerrar Interfaz DBee",
+        desc = "Close DBee UI",
       },
       {
         "<leader>De",
         execute_sql_context,
         mode = { "n", "x" },
-        desc = "Ejecutar SQL (Selección o Búfer) en DBee",
+        desc = "Execute SQL (Selection or Buffer) in DBee",
       },
       {
         "<leader>Ds",
         export_results_interactive,
-        desc = "Exportar Resultados (JSON / CSV / Tabla)",
+        desc = "Export Results (JSON / CSV / Table)",
       },
       {
         "<leader>Di",
         inspect_dbee_connections,
-        desc = "Inspeccionar Conexiones (.env / .dbee.json)",
+        desc = "Inspect Connections (.env / .dbee.json)",
       },
       {
         "<leader>Dn",
         open_or_create_workspace_dbee_json,
-        desc = "Abrir/Crear .dbee.json Seguro del Proyecto",
+        desc = "Open/Create Project .dbee.json",
       },
       {
         "<leader>Dr",
         reload_dbee_sources,
-        desc = "Recargar Fuentes (.env / .dbee.json)",
+        desc = "Reload Sources (.env / .dbee.json)",
       },
       {
         "<leader>Dh",
         show_dbee_cheatsheet,
-        desc = "Guía Rápida de Atajos DBee",
+        desc = "DBee Keymap Cheatsheet",
       },
     },
     config = function()
+      -- Shim en memoria para Neovim 0.11+ donde `BufModifiedSet` ya no es un evento válido
+      if vim.fn.exists("##BufModifiedSet") == 0 then
+        local orig_create_autocmd = vim.api.nvim_create_autocmd
+        vim.api.nvim_create_autocmd = function(event, opts)
+          if event == "BufModifiedSet" then
+            event = { "TextChanged", "TextChangedI", "BufWritePost" }
+          elseif type(event) == "table" then
+            local filtered = {}
+            for _, ev in ipairs(event) do
+              if ev == "BufModifiedSet" then
+                filtered[#filtered + 1] = "TextChanged"
+                filtered[#filtered + 1] = "TextChangedI"
+                filtered[#filtered + 1] = "BufWritePost"
+              else
+                filtered[#filtered + 1] = ev
+              end
+            end
+            event = filtered
+          end
+          return orig_create_autocmd(event, opts)
+        end
+      end
+
       local dbee = require("dbee")
       dbee.setup({
         sources = build_dbee_sources(),
@@ -1595,25 +1396,20 @@ return {
 
       -- Comandos administrativos de utilidad y compilación con adaptador SAP Sybase ASE 16
       vim.api.nvim_create_user_command("DbeeCheatsheet", show_dbee_cheatsheet, {
-        desc = "Mostrar guía flotante de atajos y plantillas seguras de nvim-dbee",
+        desc = "Show floating cheatsheet of nvim-dbee keymaps and safe templates",
       })
       vim.api.nvim_create_user_command("DbeeReloadSources", reload_dbee_sources, {
-        desc = "Recargar conexiones dinámicas (.env y .dbee.json) en nvim-dbee",
-      })
-      vim.api.nvim_create_user_command("DbeeInstallSybase", function()
-        install_dbee_with_sybase({ sync = false })
-      end, {
-        desc = "Compilar el binario de nvim-dbee con soporte nativo SAP Sybase ASE 16 (thda/tds TDS 5.0)",
+        desc = "Reload dynamic connections (.env and .dbee.json) in nvim-dbee",
       })
       vim.api.nvim_create_user_command("DbeeInstallGo", function()
-        install_dbee_with_sybase({ sync = false })
+        require("dbee").install("go")
       end, {
-        desc = "Compilar el binario backend de nvim-dbee (+ Sybase ASE 16) usando Go local",
+        desc = "Build nvim-dbee backend binary using local Go",
       })
       vim.api.nvim_create_user_command("DbeeInstallCgo", function()
-        install_dbee_with_sybase({ sync = false, cgo = true })
+        require("dbee").install("cgo")
       end, {
-        desc = "Compilar el binario backend de nvim-dbee (+ Sybase ASE 16 y CGO habilitado)",
+        desc = "Build nvim-dbee backend binary with CGO enabled",
       })
 
       -- Puente con `auto-save.nvim` (`noautocmd = true`): si se autoguarda una nota ya
@@ -1754,7 +1550,7 @@ return {
     optional = true,
     opts = {
       spec = {
-        { "<leader>D", group = "Bases de Datos (DBee)", icon = "🗄️", mode = { "n", "x" } },
+        { "<leader>D", group = "Databases (DBee)", icon = "🗄️", mode = { "n", "x" } },
       },
     },
   },
@@ -1768,7 +1564,7 @@ return {
       opts.options.offsets = opts.options.offsets or {}
       table.insert(opts.options.offsets, {
         filetype = "dbee",
-        text = "🗄️  Bases de Datos (DBee)",
+        text = "🗄️  Databases (DBee)",
         highlight = "Directory",
         text_align = "left",
       })

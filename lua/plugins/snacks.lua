@@ -1,9 +1,9 @@
 ---@module "plugins.snacks"
---- Configuración centralizada de snacks.nvim (Dashboard, Indentación, Notifier y Picker)
+--- Centralized configuration for snacks.nvim (Dashboard, Indent, Notifier, and Picker)
 return {
   "folke/snacks.nvim",
   opts = {
-    -- Guías de indentación minimalistas con resaltado del bloque activo (scope)
+    -- Minimalist indentation guides with active block highlighting (scope)
     indent = {
       enabled = true,
       indent = {
@@ -17,14 +17,14 @@ return {
       },
     },
 
-    -- Notificaciones flotantes estilizadas con bordes redondeados
+    -- Styled floating notifications with rounded borders
     notifier = {
       enabled = true,
       style = "fancy",
       top_down = true,
     },
 
-    -- Dashboard de inicio con banner personalizado y accesos rápidos a AGY y Kiro
+    -- Startup dashboard with custom banner and quick shortcuts to AGY and Kiro
     dashboard = {
       preset = {
         header = [[
@@ -40,26 +40,26 @@ return {
         -- stylua: ignore
         ---@type snacks.dashboard.Item[]
         keys = {
-          { icon = " ", key = "f", desc = "Buscar Archivo", action = ":lua Snacks.dashboard.pick('files')" },
-          { icon = " ", key = "n", desc = "Nuevo Archivo", action = ":ene | startinsert" },
-          { icon = " ", key = "g", desc = "Buscar Texto (Grep)", action = ":lua Snacks.dashboard.pick('live_grep')" },
-          { icon = " ", key = "r", desc = "Archivos Recientes", action = ":lua Snacks.dashboard.pick('oldfiles')" },
+          { icon = " ", key = "f", desc = "Find File", action = ":lua Snacks.dashboard.pick('files')" },
+          { icon = " ", key = "n", desc = "New File", action = ":ene | startinsert" },
+          { icon = " ", key = "g", desc = "Find Text (Grep)", action = ":lua Snacks.dashboard.pick('live_grep')" },
+          { icon = " ", key = "r", desc = "Recent Files", action = ":lua Snacks.dashboard.pick('oldfiles')" },
           { icon = "🚀 ", key = "a", desc = "Antigravity CLI (AGY)", action = function() vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<leader>ag", true, false, true), "m", false) end },
           { icon = "🤖 ", key = "k", desc = "Kiro CLI", action = function() vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<leader>kk", true, false, true), "m", false) end },
-          { icon = "🗄️ ", key = "d", desc = "Bases de Datos (DBee)", action = ":Dbee toggle" },
-          { icon = " ", key = "c", desc = "Configuración Neovim", action = ":lua Snacks.dashboard.pick('files', {cwd = vim.fn.stdpath('config')})" },
-          { icon = " ", key = "s", desc = "Restaurar Sesión", section = "session" },
+          { icon = "🗄️ ", key = "d", desc = "Databases (DBee)", action = ":Dbee toggle" },
+          { icon = " ", key = "c", desc = "Neovim Config", action = ":lua Snacks.dashboard.pick('files', {cwd = vim.fn.stdpath('config')})" },
+          { icon = " ", key = "s", desc = "Restore Session", section = "session" },
           { icon = " ", key = "x", desc = "Lazy Extras", action = ":LazyExtras" },
           { icon = "󰒲 ", key = "l", desc = "Lazy Plugins", action = ":Lazy" },
-          { icon = " ", key = "q", desc = "Salir", action = ":qa" },
+          { icon = " ", key = "q", desc = "Quit", action = ":qa" },
         },
       },
     },
 
     picker = {
       sources = {
-        -- Explorador lateral (<Space>e): oculta los dotfiles e ignorados por defecto,
-        -- pero muestra SIEMPRE los archivos ocultos de la lista blanca (include)
+        -- Side explorer (<Space>e): hides dotfiles and ignored files by default,
+        -- but ALWAYS shows hidden files in the whitelist (include)
         explorer = {
           hidden = false,
           ignored = false,
@@ -89,10 +89,10 @@ return {
             ".factorypath",
           },
         },
-        -- Buscador de archivos (<Space><Space>):
+        -- File finder (<Space><Space>):
         files = {
-          hidden = true, -- Muestra archivos ocultos (dotfiles)
-          ignored = false, -- Cambia a true si también quieres ver los ignorados por .gitignore
+          hidden = true, -- Show hidden files (dotfiles)
+          ignored = false, -- Set to true if you also want to see files ignored by .gitignore
           exclude = {
             ".git",
             ".DS_Store",
