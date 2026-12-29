@@ -1,11 +1,19 @@
 ---@module "plugins.colorscheme"
---- Configuración del esquema de color principal (Solarized Osaka) con transparencia
---- estilo craftzdog (Kitty blur) y bordes flotantes unificados en tonos Solarized.
+--- Configuración del esquema de color principal (Miasma).
 return {
   {
-    "craftzdog/solarized-osaka.nvim",
+    "xero/miasma.nvim",
     lazy = false,
     priority = 1000, -- Cargar antes que los demás plugins para evitar parpadeos
+    config = function()
+      vim.cmd.colorscheme("miasma")
+    end,
+  },
+  {
+    "craftzdog/solarized-osaka.nvim",
+    enabled = false,
+    lazy = false,
+    priority = 1000,
     opts = {
       -- Estilo clásico de craftzdog: transparencia activa para aprovechar el blur de Kitty.
       -- (Si algún día prefieres fondo oscuro sólido, cambia `transparent = false`
