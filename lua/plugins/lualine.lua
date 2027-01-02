@@ -122,6 +122,27 @@ local function spring_boot_is_active()
   return false
 end
 
+local capslock_led_paths = nil
+
+--- Verifica si Caps Lock está activado leyendo los LEDs del kernel en Linux/Wayland
+---@return boolean
+local function is_capslock_on()
+  if not capslock_led_paths then
+    capslock_led_paths = vim.fn.glob("/sys/class/leds/input*::capslock/brightness", false, true)
+  end
+  for _, path in ipairs(capslock_led_paths) do
+    local f = io.open(path, "r")
+    if f then
+      local val = f:read("*l")
+      f:close()
+      if val == "1" then
+        return true
+      end
+    end
+  end
+  return false
+end
+
 return {
   "nvim-lualine/lualine.nvim",
   opts = function(_, opts)
@@ -176,6 +197,15 @@ return {
     table.insert(opts.sections.lualine_x, 1, {
       agent_status,
       color = { fg = "#cb4b16", gui = "bold" },
+    })
+
+    -- 3. Indicador de Caps Lock activado (Wayland/Linux sysfs - tono yellow Solarized Osaka)
+    table.insert(opts.sections.lualine_x, 1, {
+      function()
+        return "󰪛 CAPS"
+      end,
+      cond = is_capslock_on,
+      color = { fg = "#b58900", gui = "bold" },
     })
   end,
 }

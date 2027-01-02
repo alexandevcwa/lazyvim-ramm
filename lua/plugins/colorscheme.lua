@@ -1,10 +1,23 @@
 ---@module "plugins.colorscheme"
---- Configuración del esquema de color principal (Miasma).
+--- Configuración del esquema de color principal (OneDark).
 return {
   {
-    "xero/miasma.nvim",
+    "navarasu/onedark.nvim",
     lazy = false,
     priority = 1000, -- Cargar antes que los demás plugins para evitar parpadeos
+    opts = {
+      style = "deep", -- dark, darker, cool, deep, warm, warmer
+    },
+    config = function(_, opts)
+      require("onedark").setup(opts)
+      require("onedark").load()
+    end,
+  },
+  {
+    "xero/miasma.nvim",
+    enabled = false,
+    lazy = false,
+    priority = 1000,
     config = function()
       vim.cmd.colorscheme("miasma")
     end,
