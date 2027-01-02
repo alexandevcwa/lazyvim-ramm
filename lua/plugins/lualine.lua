@@ -14,12 +14,23 @@
 local uv = vim.uv or vim.loop
 local STATUS_FILE = "/tmp/ag_status.json"
 local CHECK_INTERVAL_NS = 500 * 1e6 -- Limita verificaciones fs_stat a 1 cada 500ms
+local STATUS_TTL_SEC = 180 -- Expira estados huérfanos si agy cerró inesperadamente
 local MAX_READ_BYTES = 4096
 
 local cached_status = ""
 local last_mtime_key = nil
 local last_check_ns = 0
 local in_flight = false
+
+--- Verifica en O(1) si existe una sesión interactiva de AGY abierta en Neovim
+---@return boolean
+local function agy_term_is_active()
+  local fn = _G._agy_is_active
+  if type(fn) == "function" then
+    return fn()
+  end
+  return false
+end
 
 --- Parsea el contenido JSON del archivo de estado de Antigravity
 ---@param content string|nil
@@ -30,9 +41,12 @@ local function parse_status(content)
   end
   local ok, data = pcall(vim.json.decode, content)
   if ok and type(data) == "table" and type(data.state) == "string" and data.state ~= "" then
+    if data.state == "idle" then
+      return ""
+    end
     return "🚀 " .. data.state
   end
-  return "🚀 AGY"
+  return ""
 end
 
 --- Actualiza la caché y solicita refresco de Lualine solo si el texto cambió
@@ -65,6 +79,19 @@ local function refresh_status()
 
   uv.fs_stat(STATUS_FILE, function(stat_err, stat)
     if stat_err or not stat then
+      last_mtime_key = nil
+      in_flight = false
+      if cached_status ~= "" then
+        vim.schedule(function()
+          update_cache("")
+        end)
+      end
+      return
+    end
+
+    -- Ignorar archivos obsoletos si el proceso anterior terminó sin disparar hook Stop
+    local age_sec = os.time() - (stat.mtime and stat.mtime.sec or 0)
+    if age_sec > STATUS_TTL_SEC then
       last_mtime_key = nil
       in_flight = false
       if cached_status ~= "" then
@@ -181,7 +208,13 @@ return {
 
     local function agent_status()
       refresh_status()
-      return cached_status
+      if cached_status ~= "" then
+        return cached_status
+      end
+      if agy_term_is_active() then
+        return "🚀 AGY"
+      end
+      return ""
     end
 
     -- 1. Indicador de runner de Spring Boot activo (tono green Solarized Osaka)

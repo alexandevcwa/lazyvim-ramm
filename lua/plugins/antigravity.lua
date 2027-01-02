@@ -1,35 +1,40 @@
 ---@module "plugins.antigravity"
 --- ============================================================================
---- Integración Profesional de Antigravity CLI (agy) para LazyVim + snacks.nvim
+--- Professional Antigravity CLI (agy) Integration for LazyVim + snacks.nvim
 --- ============================================================================
---- Este módulo conecta Neovim con una sesión interactiva persistente de `agy`
---- mediante canales PTY (nvim_chan_send) y la terminal de snacks.nvim.
+--- This module connects Neovim with a persistent interactive `agy` session
+--- via `snacks.nvim`, combining deterministic startup (`-i`), safe injection
+--- via *bracketed paste*, ephemeral flows (`-p`), and token management.
 ---
---- Características principales:
----   1. Sesión única persistente (`count = 1`) anclada a la raíz del proyecto
----      (`LazyVim.root()`): todos los atajos comparten la misma instancia de `agy`.
----   2. Auto-recarga de búferes (`checktime`): cualquier edición que `agy` haga
----      en disco se refleja inmediatamente en Neovim al ocultar/salir de la TUI.
----   3. Vista dual (Flotante `<leader>ag` o Split Lateral `<leader>av`) sobre
----      la misma sesión activa.
----   4. Edición, consulta y generación de tests contextuales (`<leader>ae`,
----      `<leader>aa`, `<leader>at`) con fragmento de código seleccionado.
----   5. Diagnósticos LSP priorizados por severidad (`<leader>ad`), contexto
----      multi-archivo / Quickfix (`<leader>aq`), revisión Git (`<leader>ar`) y
----      selector interactivo de Slash Commands de AGY (`<leader>as`).
+--- Main features:
+---   1. Single persistent session (`count = 1`) anchored to the project root
+---      (`LazyVim.root()`), with a session menu (`<leader>ac`) for `--continue`,
+---      `--resume`, `--add-dir`, `--sandbox`, `--mode accept-edits`, or restart.
+---   2. Deterministic startup (`agy -i <prompt>`) without race conditions and
+---      *bracketed paste* delivery for active sessions.
+---   3. Token efficiency:
+---      • `<leader>ab` (`/btw`): quick side questions without polluting history.
+---      • `<leader>ar` (Commit): ephemeral generation with `agy -p --effort low`.
+---      • `<leader>ar` (Review): `git diff` excluding lockfiles.
+---      • `<leader>ad`: prioritizes ERROR/WARN before sending INFO/HINT.
+---      • `<leader>aq`: visible/open buffer selector instead of a full dump.
+---   4. Multi-agent panel (`<leader>aA` -> `agy agentview`, `count = 5`) and
+---      extended Slash Commands picker (`<leader>as`).
+---   5. Active session indicator exposed in `_G._agy_is_active()` for Lualine.
 --- ============================================================================
 
---- Estado del modo de ventana actual ("float" | "right")
+local uv = vim.uv or vim.loop
+
+--- Current window layout mode ("float" | "right")
 local current_layout = "float"
 
---- Directorio raíz anclado para la sesión activa de `agy`.
---- Evita que `LazyVim.root()` devuelva un `cwd` distinto cuando el foco pasa
---- al búfer `term://...` de la propia terminal (lo cual cambiaba el `tid` en
---- `Snacks.terminal` y provocaba que se abriera una segunda instancia de `agy`).
+--- Anchored root directory for the active `agy` session.
+--- Prevents `LazyVim.root()` from returning a different `cwd` when focus moves
+--- to the terminal's own `term://...` buffer.
 ---@type string|nil
 local session_root = nil
 
---- Busca si ya existe una terminal de AGY activa (`count = 1`) en Snacks.terminal.
+--- Checks if an active AGY terminal (`count = 1`) already exists in Snacks.terminal.
 ---@return snacks.win|nil
 local function find_active_agy_term()
   if not (_G.Snacks and Snacks.terminal and Snacks.terminal.list) then
@@ -50,9 +55,35 @@ local function find_active_agy_term()
   return nil
 end
 
---- Obtiene el directorio raíz del proyecto actual de forma estable.
---- Mientras exista una sesión activa de `agy`, conserva siempre el mismo `cwd`
---- con el que se inició para garantizar que `Snacks.terminal` reutilice el ID.
+--- Fast active AGY session indicator for Lualine (`lua/plugins/lualine.lua`).
+---@return boolean
+_G._agy_is_active = function()
+  return find_active_agy_term() ~= nil
+end
+
+--- Computes the project root from the current file buffer (ignoring terminals).
+---@return string
+local function detect_current_project_root()
+  local target_buf = vim.api.nvim_get_current_buf()
+  if vim.bo[target_buf].buftype ~= "" then
+    for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+      local b = vim.api.nvim_win_get_buf(win)
+      if vim.bo[b].buftype == "" and vim.api.nvim_buf_get_name(b) ~= "" then
+        target_buf = b
+        break
+      end
+    end
+  end
+
+  if _G.LazyVim and LazyVim.root then
+    return LazyVim.root.get({ buf = target_buf })
+  end
+  return vim.fn.getcwd()
+end
+
+--- Returns the current project root directory stably.
+--- While an active `agy` session exists, it always preserves the same `cwd`
+--- it was started with so `Snacks.terminal` reuses the terminal ID.
 ---@return string
 local function get_project_root()
   local active_term = find_active_agy_term()
@@ -68,46 +99,36 @@ local function get_project_root()
     return session_root
   end
 
-  -- Calcular la raíz preferiblemente desde un búfer de archivo real (no terminal/nofile)
-  local target_buf = vim.api.nvim_get_current_buf()
-  if vim.bo[target_buf].buftype ~= "" then
-    for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
-      local b = vim.api.nvim_win_get_buf(win)
-      if vim.bo[b].buftype == "" and vim.api.nvim_buf_get_name(b) ~= "" then
-        target_buf = b
-        break
-      end
-    end
-  end
-
-  if _G.LazyVim and LazyVim.root then
-    session_root = LazyVim.root.get({ buf = target_buf })
-  else
-    session_root = vim.fn.getcwd()
-  end
-
+  session_root = detect_current_project_root()
   return session_root
 end
 
---- Convierte una ruta absoluta a relativa respecto a la raíz del proyecto
---- para que coincida siempre con el `cwd` donde se ejecuta `agy`.
+--- Converts an absolute path to a path relative to the project root
+--- and quotes it if it contains spaces so `@path` does not break.
 ---@param full_path string
 ---@return string
 local function to_root_relative(full_path)
   local root = vim.fs.normalize(get_project_root())
   local norm_path = vim.fs.normalize(full_path)
+  local rel
   if norm_path:sub(1, #root + 1) == root .. "/" then
-    return norm_path:sub(#root + 2)
+    rel = norm_path:sub(#root + 2)
+  else
+    rel = vim.fn.fnamemodify(full_path, ":.")
   end
-  return vim.fn.fnamemodify(full_path, ":.")
+  if rel:find("%s") then
+    return '"' .. rel .. '"'
+  end
+  return rel
 end
 
---- Opciones de la ventana para la terminal de AGY (Flotante o Split Lateral).
---- Se fija `count = 1` y `cwd = get_project_root()` estable para que Snacks.terminal
---- reutilice siempre el mismo ID de terminal tanto al abrir como al cerrar.
----@param layout? "float"|"right" Diseño de ventana (por defecto `current_layout`)
+--- Window options for the AGY terminal (Floating or Side Split).
+--- Fixes `count = 1` and a stable `cwd = get_project_root()` so Snacks.terminal
+--- always reuses the same terminal ID when opening and closing.
+---@param layout? "float"|"right" Window layout (defaults to `current_layout`)
+---@param cwd_override? string Optional explicit root directory
 ---@return snacks.terminal.Opts
-local function agy_term_opts(layout)
+local function agy_term_opts(layout, cwd_override)
   layout = layout or current_layout
 
   ---@type snacks.win.Config
@@ -131,7 +152,9 @@ local function agy_term_opts(layout)
   end
 
   win_opts.on_buf = function(win)
+    local group = vim.api.nvim_create_augroup("AgyTermBuf_" .. win.buf, { clear = true })
     vim.api.nvim_create_autocmd("BufWipeout", {
+      group = group,
       buffer = win.buf,
       once = true,
       callback = function()
@@ -141,7 +164,9 @@ local function agy_term_opts(layout)
   end
 
   win_opts.on_win = function(win)
+    local group = vim.api.nvim_create_augroup("AgyTermWin_" .. win.buf, { clear = true })
     vim.api.nvim_create_autocmd({ "BufLeave", "WinLeave", "WinClosed" }, {
+      group = group,
       buffer = win.buf,
       callback = function()
         vim.schedule(function()
@@ -153,37 +178,69 @@ local function agy_term_opts(layout)
 
   return {
     count = 1,
-    cwd = get_project_root(),
+    cwd = cwd_override or get_project_root(),
     interactive = true,
     win = win_opts,
   }
 end
 
---- Verifica que el binario `agy` esté instalado y disponible en el PATH.
+--- Verifies that the `agy` binary is installed and available in PATH.
 ---@return boolean
 local function ensure_agy()
   if vim.fn.executable("agy") == 1 then
     return true
   end
-  vim.notify("No se encontró el ejecutable 'agy' en el PATH", vim.log.levels.ERROR, { title = "Antigravity" })
+  vim.notify("Executable 'agy' was not found in PATH", vim.log.levels.ERROR, { title = "Antigravity" })
   return false
 end
 
---- Valida que el búfer actual corresponda a un archivo real en disco y lo guarda
---- si tiene cambios pendientes para que `agy` lea siempre la versión actualizada.
----@return string|nil rel_path Ruta relativa a la raíz del proyecto
+--- Safely saves modified real file buffers (without touching ephemeral
+--- scratchpads such as unsaved `nvim-dbee` notes or nonexistent directories).
+local function save_all_safe()
+  for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+    if
+      vim.api.nvim_buf_is_loaded(buf)
+      and vim.bo[buf].modified
+      and vim.bo[buf].buftype == ""
+      and vim.bo[buf].modifiable
+      and not vim.bo[buf].readonly
+    then
+      local name = vim.api.nvim_buf_get_name(buf)
+      if name ~= "" then
+        local norm_name = name:gsub("\\", "/")
+        local allow = true
+        if norm_name:find("/dbee/notes/", 1, true) then
+          local st = uv.fs_stat(name)
+          allow = st ~= nil and st.type == "file"
+        else
+          local parent = vim.fn.fnamemodify(name, ":p:h")
+          local st = uv.fs_stat(parent)
+          allow = st ~= nil and st.type == "directory"
+        end
+        if allow then
+          vim.api.nvim_buf_call(buf, function()
+            vim.cmd("silent! update")
+          end)
+        end
+      end
+    end
+  end
+end
+
+--- Validates that the current buffer corresponds to a real file on disk and saves it
+--- if it has pending changes so `agy` always reads the latest version.
+---@return string|nil rel_path Path relative to the project root
 local function get_and_save_current_file()
   local full_path = vim.api.nvim_buf_get_name(0)
   if full_path == "" or vim.bo.buftype ~= "" then
     vim.notify(
-      "El búfer actual no corresponde a un archivo guardado en disco",
+      "Current buffer does not correspond to a saved file on disk",
       vim.log.levels.WARN,
       { title = "Antigravity" }
     )
     return nil
   end
 
-  -- Guardar cambios pendientes de forma silenciosa antes de que agy lea el archivo
   if vim.bo.modified and vim.bo.modifiable and not vim.bo.readonly then
     vim.cmd("silent! update")
   end
@@ -191,8 +248,8 @@ local function get_and_save_current_file()
   return to_root_relative(full_path)
 end
 
---- Captura el rango de líneas y el texto seleccionado en modo Visual o Normal.
---- Si se invoca desde modo Visual, limpia el modo visual para actualizar las posiciones.
+--- Captures the line range and selected text in Visual or Normal mode.
+--- If invoked from Visual mode, exits Visual mode to update positions.
 ---@return { start_line: integer, end_line: integer, text: string, is_visual: boolean }
 local function capture_selection()
   local mode = vim.fn.mode()
@@ -205,7 +262,6 @@ local function capture_selection()
     local start_line = math.min(pos_v[2], pos_cur[2])
     local end_line = math.max(pos_v[2], pos_cur[2])
 
-    -- Salir de modo visual limpiamente
     vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<Esc>", true, false, true), "nx", false)
 
     return {
@@ -216,7 +272,6 @@ local function capture_selection()
     }
   end
 
-  -- En modo Normal, toma la línea actual bajo el cursor
   local cur_line = vim.api.nvim_win_get_cursor(0)[1]
   local line_text = vim.api.nvim_get_current_line()
   return {
@@ -227,50 +282,70 @@ local function capture_selection()
   }
 end
 
---- Formatea un resumen compacto del fragmento seleccionado para dar contexto
---- inmediato a `agy` sin saturar la línea del prompt si la selección es grande.
----@param sel { start_line: integer, end_line: integer, text: string }
----@return string
-local function format_snippet_hint(sel)
-  local trimmed = vim.trim(sel.text or "")
-  if trimmed == "" then
-    return ""
+--- Closes and destroys the active AGY terminal if it exists (to restart with new flags or cwd).
+local function close_active_agy_term()
+  local existing = find_active_agy_term()
+  if existing then
+    local buf = existing.buf
+    pcall(function()
+      existing:close()
+    end)
+    if buf and vim.api.nvim_buf_is_valid(buf) then
+      pcall(vim.api.nvim_buf_delete, buf, { force = true })
+    end
   end
-  local single_line = trimmed:gsub("%s+", " ")
-  if #single_line > 140 then
-    single_line = single_line:sub(1, 137) .. "..."
-  end
-  return string.format(" [fragmento: `%s`]", single_line)
+  session_root = nil
 end
 
---- Envía un prompt a la sesión interactiva persistente de `agy`.
---- Si la terminal aún no existe, la crea y espera a que la TUI inicie antes de
---- inyectar el mensaje. Si ya existe, la muestra y envía el prompt al canal PTY.
----@param prompt string Texto o instrucción que se enviará a agy
+--- Opens a new AGY session with custom arguments, replacing the previous one if it exists.
+---@param args string[] Additional arguments for `agy`
+---@param cwd_override? string Explicit root directory
+local function start_agy_with_args(args, cwd_override)
+  if not ensure_agy() then
+    return
+  end
+  close_active_agy_term()
+  local cmd = vim.list_extend({ "agy" }, args or {})
+  local root = cwd_override or detect_current_project_root()
+  session_root = root
+  local term = Snacks.terminal.open(cmd, agy_term_opts(current_layout, root))
+  if term then
+    term:show()
+    term:focus()
+  end
+end
+
+--- Sends a prompt to the persistent interactive `agy` session.
+--- - If no terminal exists yet: starts `agy -i <prompt>` deterministically (without fragile timers).
+--- - If a terminal already exists: injects the text via *bracketed paste* and sends `<Enter>`.
+---@param prompt string Text or instruction to send to agy
 local function send_to_agy(prompt)
   if not ensure_agy() then
     return
   end
 
+  local sanitized = prompt:gsub("\r\n", "\n"):gsub("\n+", " ")
   local term = find_active_agy_term()
-  local created = false
+
   if not term then
     local opts = agy_term_opts(current_layout)
-    term, created = Snacks.terminal.get("agy", opts)
-  end
-  if not term or not term.buf or not vim.api.nvim_buf_is_valid(term.buf) then
-    vim.notify("No fue posible inicializar la terminal de Antigravity", vim.log.levels.ERROR, { title = "Antigravity" })
+    term = Snacks.terminal.open({ "agy", "-i", sanitized }, opts)
+    if not term or not term.buf or not vim.api.nvim_buf_is_valid(term.buf) then
+      vim.notify("Failed to initialize the Antigravity terminal", vim.log.levels.ERROR, { title = "Antigravity" })
+      return
+    end
+    term:show()
+    term:focus()
     return
   end
 
-  -- Mostrar y enfocar la ventana de agy para ver la respuesta en vivo
+  if not term.buf or not vim.api.nvim_buf_is_valid(term.buf) then
+    vim.notify("The Antigravity terminal is no longer valid", vim.log.levels.ERROR, { title = "Antigravity" })
+    return
+  end
+
   term:show()
   term:focus()
-
-  -- Normalizar el prompt en una sola línea lógica si contiene saltos para evitar
-  -- que la TUI interprete saltos intermedios como envíos prematuros, y luego
-  -- enviar Enter (\r) con un breve retardo para confirmar el envío.
-  local sanitized = prompt:gsub("\r\n", "\n"):gsub("\n+", " ")
 
   local function dispatch()
     if not vim.api.nvim_buf_is_valid(term.buf) then
@@ -281,28 +356,84 @@ local function send_to_agy(prompt)
       return
     end
 
-    -- 1. Enviar el contenido del prompt al input de la TUI
-    vim.api.nvim_chan_send(chan, sanitized)
+    -- Bracketed paste prevents `@` or special characters from triggering premature autocompletion
+    vim.api.nvim_chan_send(chan, "\x1b[200~" .. sanitized .. "\x1b[201~")
 
-    -- 2. Enviar <Enter> tras 150ms para que la TUI procese el texto antes del submit
     vim.defer_fn(function()
       if vim.api.nvim_buf_is_valid(term.buf) and vim.bo[term.buf].channel > 0 then
         vim.api.nvim_chan_send(vim.bo[term.buf].channel, "\r")
         vim.cmd("startinsert")
       end
-    end, 150)
+    end, 120)
   end
 
-  -- Si la terminal acaba de crearse, dar tiempo a que la TUI de agy cargue
-  if created then
-    vim.defer_fn(dispatch, 1800)
-  else
-    vim.defer_fn(dispatch, 80)
-  end
+  vim.defer_fn(dispatch, 80)
 end
 
---- Actualiza dinámicamente las propiedades de ventana de una instancia `snacks.win`
---- existente para alternar entre flotante y split lateral sin recrear el búfer PTY.
+--- Runs an ephemeral non-interactive prompt (`agy -p --effort low`) in the background
+--- without polluting the main conversation and displays the result in a floating window.
+---@param prompt string
+---@param title string
+---@param copy_to_clipboard? boolean
+local function run_ephemeral_agy(prompt, title, copy_to_clipboard)
+  if not ensure_agy() then
+    return
+  end
+
+  local root = detect_current_project_root()
+  vim.notify("Running ephemeral query with AGY (--effort low)...", vim.log.levels.INFO, { title = title })
+
+  vim.system(
+    { "agy", "-p", prompt, "--effort", "low", "--output-format", "text" },
+    { cwd = root, text = true },
+    function(res)
+      vim.schedule(function()
+        if res.code ~= 0 then
+          local err_msg = vim.trim(res.stderr or res.stdout or "Unknown error")
+          vim.notify("AGY (-p) failed:\n" .. err_msg, vim.log.levels.ERROR, { title = title })
+          return
+        end
+
+        local output = vim.trim(res.stdout or "")
+        if output == "" then
+          vim.notify("AGY returned no content.", vim.log.levels.WARN, { title = title })
+          return
+        end
+
+        if copy_to_clipboard then
+          pcall(vim.fn.setreg, "+", output)
+          vim.notify("Result copied to clipboard (+)", vim.log.levels.INFO, { title = title })
+        end
+
+        if _G.Snacks and Snacks.win then
+          Snacks.win({
+            text = output,
+            title = " " .. title .. " (q to close) ",
+            title_pos = "center",
+            width = 0.72,
+            height = 0.45,
+            border = "rounded",
+            wo = { wrap = true, linebreak = true },
+            bo = { filetype = "markdown", modifiable = false },
+            keys = {
+              q = "close",
+              ["<Esc>"] = "close",
+              y = function()
+                pcall(vim.fn.setreg, "+", output)
+                vim.notify("Copied to clipboard (+)", vim.log.levels.INFO, { title = title })
+              end,
+            },
+          })
+        else
+          vim.notify(output, vim.log.levels.INFO, { title = title })
+        end
+      end)
+    end
+  )
+end
+
+--- Dynamically updates the window properties of an existing `snacks.win` instance
+--- to switch between floating and side split without recreating the PTY buffer.
 ---@param term snacks.win
 ---@param layout "float"|"right"
 local function apply_win_layout(term, layout)
@@ -330,9 +461,7 @@ local function apply_win_layout(term, layout)
   end
 end
 
---- Alterna la terminal de AGY en el layout solicitado ("float" o "right").
---- Si ya existe una sesión activa, reutiliza siempre esa misma instancia:
---- la oculta si ya estaba abierta en el mismo layout o la cambia de layout.
+--- Toggles the AGY terminal in the requested layout ("float" or "right").
 ---@param target_layout "float"|"right"
 local function toggle_agy_layout(target_layout)
   if not ensure_agy() then
@@ -360,9 +489,29 @@ local function toggle_agy_layout(target_layout)
   Snacks.terminal.toggle("agy", agy_term_opts(target_layout))
 end
 
---- Solicita al usuario una instrucción mediante el input flotante de Neovim/Snacks
---- y la envía a `agy` junto con la ubicación exacta y fragmento del código seleccionado.
----@param action_type "edit"|"ask"|"test" Tipo de acción
+--- Opens or toggles the multi-agent `agy agentview` panel in a dedicated floating terminal (`count = 5`).
+local function toggle_agy_agentview()
+  if not ensure_agy() then
+    return
+  end
+  Snacks.terminal.toggle({ "agy", "agentview" }, {
+    count = 5,
+    cwd = detect_current_project_root(),
+    interactive = true,
+    win = {
+      style = "float",
+      border = "rounded",
+      width = 0.92,
+      height = 0.90,
+      title = " 🛰️ Antigravity Agent View ",
+      title_pos = "center",
+    },
+  })
+end
+
+--- Prompts the user for an instruction via `vim.ui.input` and sends it to `agy`
+--- with an exact `@file (lines X to Y)` reference without duplicating snippets in the prompt.
+---@param action_type "edit"|"ask"|"test"|"btw" Action type
 local function prompt_with_selection(action_type)
   if not ensure_agy() then
     return
@@ -376,22 +525,20 @@ local function prompt_with_selection(action_type)
 
   local range_label = sel.start_line == sel.end_line and string.format("L%d", sel.start_line)
     or string.format("L%d-L%d", sel.start_line, sel.end_line)
-  local snippet_hint = format_snippet_hint(sel)
 
   if action_type == "test" then
     vim.ui.input({
-      prompt = string.format("🧪 Tests con AGY (%s:%s) [Enter = generar y ejecutar]: ", rel_file, range_label),
+      prompt = string.format("🧪 Tests with AGY (%s:%s) [Enter = generate and run]: ", rel_file, range_label),
     }, function(instruction)
       if instruction == nil then
         return
       end
-      local extra = vim.trim(instruction) ~= "" and (" Instrucciones adicionales: " .. vim.trim(instruction)) or ""
+      local extra = vim.trim(instruction) ~= "" and (" Additional instructions: " .. vim.trim(instruction)) or ""
       local message = string.format(
-        "Para el código en @%s (líneas %d a %d)%s: genera o actualiza los tests unitarios cubriendo casos principales y de borde, y ejecuta la suite correspondiente.%s",
+        "For @%s (lines %d to %d): generate or update unit tests covering main and edge cases, and run the corresponding test suite.%s",
         rel_file,
         sel.start_line,
         sel.end_line,
-        snippet_hint,
         extra
       )
       send_to_agy(message)
@@ -399,58 +546,90 @@ local function prompt_with_selection(action_type)
     return
   end
 
-  local prompt_title = action_type == "edit"
-      and string.format("🚀 Editar con AGY (%s:%s): ", rel_file, range_label)
-    or string.format("💬 Consultar a AGY (%s:%s): ", rel_file, range_label)
+  local titles = {
+    edit = string.format("🚀 Edit with AGY (%s:%s): ", rel_file, range_label),
+    ask = string.format("💬 Ask AGY (%s:%s): ", rel_file, range_label),
+    btw = string.format("💡 /btw off-history (%s:%s): ", rel_file, range_label),
+  }
 
-  vim.ui.input({ prompt = prompt_title }, function(instruction)
+  vim.ui.input({ prompt = titles[action_type] }, function(instruction)
     if not instruction or vim.trim(instruction) == "" then
       return
     end
 
+    local clean = vim.trim(instruction)
     local message
     if action_type == "edit" then
       message = string.format(
-        "En el archivo @%s (líneas %d a %d)%s, realiza el siguiente cambio directamente en el archivo: %s",
+        "In @%s (lines %d to %d), apply this change directly in the file: %s",
         rel_file,
         sel.start_line,
         sel.end_line,
-        snippet_hint,
-        vim.trim(instruction)
+        clean
       )
+    elseif action_type == "btw" then
+      message = string.format("/btw Regarding @%s (lines %d to %d): %s", rel_file, sel.start_line, sel.end_line, clean)
     else
-      message = string.format(
-        "Respecto al archivo @%s (líneas %d a %d)%s: %s",
-        rel_file,
-        sel.start_line,
-        sel.end_line,
-        snippet_hint,
-        vim.trim(instruction)
-      )
+      message = string.format("Regarding @%s (lines %d to %d): %s", rel_file, sel.start_line, sel.end_line, clean)
     end
 
     send_to_agy(message)
   end)
 end
 
+--- Collects `@rel` paths of real file buffers (visible in the current tab or all).
+---@param visible_only boolean
+---@return string[]
+local function collect_buffer_refs(visible_only)
+  local refs = {}
+  local seen = {}
+  local bufs = {}
+
+  if visible_only then
+    for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+      table.insert(bufs, vim.api.nvim_win_get_buf(win))
+    end
+  else
+    bufs = vim.api.nvim_list_bufs()
+  end
+
+  for _, buf in ipairs(bufs) do
+    if vim.api.nvim_buf_is_loaded(buf) and vim.bo[buf].buflisted and vim.bo[buf].buftype == "" then
+      local name = vim.api.nvim_buf_get_name(buf)
+      if name ~= "" then
+        local rel = to_root_relative(name)
+        if not seen[rel] then
+          seen[rel] = true
+          table.insert(refs, "@" .. rel)
+        end
+      end
+    end
+  end
+
+  return refs
+end
+
 return {
-  -- Integración de menú e iconos en Which-Key al presionar <leader>a
+  -- Menu and icon integration in Which-Key when pressing <leader>a
   {
     "folke/which-key.nvim",
     optional = true,
     opts = {
       spec = {
         { "<leader>a", group = "Antigravity (AGY)", icon = "🚀", mode = { "n", "x" } },
-        { "<leader>ag", desc = "Toggle AGY Flotante", icon = "🖥️", mode = "n" },
-        { "<leader>av", desc = "Toggle AGY Split Lateral", icon = "🪟", mode = "n" },
-        { "<leader>ae", desc = "Editar selección/línea con AGY", icon = "✏️", mode = { "n", "x" } },
-        { "<leader>aa", desc = "Preguntar a AGY sobre selección/línea", icon = "💬", mode = { "n", "x" } },
-        { "<leader>at", desc = "Generar/ejecutar tests de selección", icon = "🧪", mode = { "n", "x" } },
-        { "<leader>af", desc = "Enviar archivo actual a AGY", icon = "📄", mode = "n" },
-        { "<leader>ad", desc = "Corregir diagnósticos LSP con AGY", icon = "🩺", mode = "n" },
-        { "<leader>aq", desc = "Enviar Quickfix o búferes abiertos a AGY", icon = "📚", mode = "n" },
-        { "<leader>ar", desc = "Revisar Git Diff / Commit con AGY", icon = "🔍", mode = "n" },
-        { "<leader>as", desc = "Comandos Slash de AGY (/plan, /boost...)", icon = "⚡", mode = { "n", "x" } },
+        { "<leader>ag", desc = "Toggle AGY Floating", icon = "🖥️", mode = { "n", "t" } },
+        { "<leader>av", desc = "Toggle AGY Side Split", icon = "🪟", mode = { "n", "t" } },
+        { "<leader>aA", desc = "Toggle AGY Agent View", icon = "🛰️", mode = { "n", "t" } },
+        { "<leader>ac", desc = "AGY Sessions (--continue, --resume, flags)", icon = "🔄", mode = "n" },
+        { "<leader>ae", desc = "Edit selection/line with AGY", icon = "✏️", mode = { "n", "x" } },
+        { "<leader>aa", desc = "Ask AGY about selection/line", icon = "💬", mode = { "n", "x" } },
+        { "<leader>ab", desc = "Quick /btw query (no history)", icon = "💡", mode = { "n", "x" } },
+        { "<leader>at", desc = "Generate/run tests for selection", icon = "🧪", mode = { "n", "x" } },
+        { "<leader>af", desc = "Send current file to AGY", icon = "📄", mode = "n" },
+        { "<leader>ad", desc = "Fix LSP diagnostics with AGY", icon = "🩺", mode = "n" },
+        { "<leader>aq", desc = "Send Quickfix or buffers to AGY", icon = "📚", mode = "n" },
+        { "<leader>ar", desc = "Git Review / Ephemeral Commit with AGY", icon = "🔍", mode = "n" },
+        { "<leader>as", desc = "AGY Slash Commands (/plan, /btw...)", icon = "⚡", mode = { "n", "x" } },
       },
     },
   },
@@ -458,57 +637,130 @@ return {
   {
     "folke/snacks.nvim",
     keys = {
-      -- 1. Mostrar / Ocultar la terminal flotante de Antigravity
+      -- 1. Show / Hide the floating Antigravity terminal
       {
         "<leader>ag",
         function()
           toggle_agy_layout("float")
         end,
         mode = { "n", "t" },
-        desc = "Toggle AGY Flotante",
+        desc = "Toggle AGY Floating",
       },
 
-      -- 2. Mostrar / Ocultar la misma sesión de Antigravity en un Split Lateral Derecho
+      -- 2. Show / Hide the same Antigravity session in a Right Side Split
       {
         "<leader>av",
         function()
           toggle_agy_layout("right")
         end,
         mode = { "n", "t" },
-        desc = "Toggle AGY Split Lateral",
+        desc = "Toggle AGY Side Split",
       },
 
-      -- 3. Seleccionar código + escribir comentario para que AGY edite el archivo directamente
+      -- 3. Open / Hide multi-agent panel (agy agentview)
+      {
+        "<leader>aA",
+        function()
+          toggle_agy_agentview()
+        end,
+        mode = { "n", "t" },
+        desc = "Toggle AGY Agent View",
+      },
+
+      -- 4. Session management menu and advanced `agy` flags
+      {
+        "<leader>ac",
+        function()
+          if not ensure_agy() then
+            return
+          end
+          local items = {
+            { id = "continue", label = "⏩ Continue last conversation (agy --continue)" },
+            { id = "resume", label = "📜 Pick a previous conversation (agy --resume)" },
+            { id = "accept_edits", label = "⚡ New session with auto-edit (agy --mode accept-edits)" },
+            { id = "sandbox", label = "🛡️  New sandboxed session (agy --sandbox)" },
+            { id = "add_dir", label = "📂 New session adding another directory (agy --add-dir ...)" },
+            { id = "restart_root", label = "🔄 Restart session at current project root" },
+          }
+
+          vim.ui.select(items, {
+            prompt = "🔄 Antigravity CLI Session:",
+            format_item = function(item)
+              return item.label
+            end,
+          }, function(choice)
+            if not choice then
+              return
+            end
+            if choice.id == "continue" then
+              start_agy_with_args({ "--continue" })
+            elseif choice.id == "resume" then
+              start_agy_with_args({ "--resume" })
+            elseif choice.id == "accept_edits" then
+              start_agy_with_args({ "--mode", "accept-edits" })
+            elseif choice.id == "sandbox" then
+              start_agy_with_args({ "--sandbox" })
+            elseif choice.id == "add_dir" then
+              vim.ui.input({
+                prompt = "📂 Additional directory (--add-dir): ",
+                completion = "dir",
+              }, function(dir)
+                if not dir or vim.trim(dir) == "" then
+                  return
+                end
+                local expanded = vim.fn.expand(vim.trim(dir))
+                start_agy_with_args({ "--add-dir", expanded })
+              end)
+            elseif choice.id == "restart_root" then
+              start_agy_with_args({})
+            end
+          end)
+        end,
+        mode = "n",
+        desc = "AGY Sessions (--continue, --resume, flags)",
+      },
+
+      -- 5. Select code + write a comment for AGY to edit the file directly
       {
         "<leader>ae",
         function()
           prompt_with_selection("edit")
         end,
         mode = { "n", "x" },
-        desc = "Editar selección/línea con AGY",
+        desc = "Edit selection/line with AGY",
       },
 
-      -- 4. Seleccionar código + hacer una pregunta o pedir explicación a AGY
+      -- 6. Select code + ask AGY a question or request an explanation
       {
         "<leader>aa",
         function()
           prompt_with_selection("ask")
         end,
         mode = { "n", "x" },
-        desc = "Preguntar a AGY sobre selección/línea",
+        desc = "Ask AGY about selection/line",
       },
 
-      -- 5. Generar o actualizar tests unitarios para la función/selección actual
+      -- 7. Quick /btw query about selection or line (does not pollute history or spend future context)
+      {
+        "<leader>ab",
+        function()
+          prompt_with_selection("btw")
+        end,
+        mode = { "n", "x" },
+        desc = "Quick /btw query (no history)",
+      },
+
+      -- 8. Generate or update unit tests for the current function/selection
       {
         "<leader>at",
         function()
           prompt_with_selection("test")
         end,
         mode = { "n", "x" },
-        desc = "Generar/ejecutar tests de selección",
+        desc = "Generate/run tests for selection",
       },
 
-      -- 6. Enviar el archivo actual completo con una instrucción opcional
+      -- 9. Send the entire current file with an optional instruction
       {
         "<leader>af",
         function()
@@ -521,22 +773,22 @@ return {
           end
 
           vim.ui.input({
-            prompt = string.format("📄 Instrucción para @%s (Enter = analizar archivo): ", rel_file),
+            prompt = string.format("📄 Instruction for @%s (Enter = concise review): ", rel_file),
           }, function(instruction)
             if instruction == nil then
-              return -- Cancelado con <Esc>
+              return
             end
             local clean = vim.trim(instruction)
-            local msg = clean ~= "" and string.format("En el archivo @%s: %s", rel_file, clean)
-              or string.format("Analiza el archivo @%s, revisa posibles mejoras o errores y dime un resumen.", rel_file)
+            local msg = clean ~= "" and string.format("In @%s: %s", rel_file, clean)
+              or string.format("Review @%s and give me a concise list of potential bugs or concrete improvements.", rel_file)
             send_to_agy(msg)
           end)
         end,
         mode = "n",
-        desc = "Enviar archivo actual a AGY",
+        desc = "Send current file to AGY",
       },
 
-      -- 7. Enviar diagnósticos LSP ordenados por severidad (ERROR > WARN > INFO > HINT)
+      -- 10. Send prioritized LSP diagnostics (filters to ERROR/WARN when present to save tokens)
       {
         "<leader>ad",
         function()
@@ -550,14 +802,19 @@ return {
 
           local diags = vim.diagnostic.get(0)
           if #diags == 0 then
-            vim.notify("No hay diagnósticos (errores/warnings) activos en este archivo", vim.log.levels.INFO, {
+            vim.notify("No active diagnostics (errors/warnings) in this file", vim.log.levels.INFO, {
               title = "Antigravity",
             })
             return
           end
 
-          -- Priorizar errores críticos y warnings primero, y luego por número de línea
-          table.sort(diags, function(a, b)
+          -- If ERROR or WARN exist, filter out INFO/HINT to avoid wasting tokens on cosmetic suggestions
+          local critical = vim.tbl_filter(function(d)
+            return d.severity == vim.diagnostic.severity.ERROR or d.severity == vim.diagnostic.severity.WARN
+          end, diags)
+          local selected = #critical > 0 and critical or diags
+
+          table.sort(selected, function(a, b)
             local sa = a.severity or vim.diagnostic.severity.HINT
             local sb = b.severity or vim.diagnostic.severity.HINT
             if sa ~= sb then
@@ -574,7 +831,7 @@ return {
           }
 
           local summary = {}
-          for i, d in ipairs(diags) do
+          for i, d in ipairs(selected) do
             if i <= 12 then
               local sev = severity_names[d.severity] or "DIAG"
               local msg = d.message:gsub("%s+", " ")
@@ -584,7 +841,8 @@ return {
           end
 
           local prompt = string.format(
-            "Corrige los siguientes diagnósticos LSP (%d total) en el archivo @%s: %s",
+            "Fix the following LSP diagnostics (%d prioritized of %d total) in @%s: %s",
+            #summary,
             #diags,
             rel_file,
             table.concat(summary, " ; ")
@@ -592,10 +850,10 @@ return {
           send_to_agy(prompt)
         end,
         mode = "n",
-        desc = "Corregir diagnósticos LSP con AGY",
+        desc = "Fix LSP diagnostics with AGY",
       },
 
-      -- 8. Enviar archivos de la lista Quickfix (si tiene elementos) o todos los búferes abiertos
+      -- 11. Send Quickfix files or choose buffer scope (avoids massive token dumps)
       {
         "<leader>aq",
         function()
@@ -603,16 +861,12 @@ return {
             return
           end
 
-          -- Guardar todos los búferes modificados antes de enviar contexto multi-archivo
-          vim.cmd("silent! wall")
+          save_all_safe()
 
           local qf_list = vim.fn.getqflist()
-          local refs = {}
-          local seen = {}
-          local context_label = ""
-
           if #qf_list > 0 then
-            context_label = string.format("Quickfix (%d items)", #qf_list)
+            local refs = {}
+            local seen = {}
             local qf_details = {}
             for i, item in ipairs(qf_list) do
               if item.bufnr and item.bufnr > 0 and vim.api.nvim_buf_is_valid(item.bufnr) then
@@ -633,15 +887,15 @@ return {
 
             if #refs > 0 then
               vim.ui.input({
-                prompt = string.format("📚 Quickfix (%d archivos) -> Instrucción (Enter = resolver items): ", #refs),
+                prompt = string.format("📚 Quickfix (%d files) -> Instruction (Enter = resolve): ", #refs),
               }, function(instruction)
                 if instruction == nil then
                   return
                 end
                 local action = vim.trim(instruction) ~= "" and vim.trim(instruction)
-                  or "Revisa y resuelve los siguientes puntos de la lista Quickfix"
+                  or "Resolve the following items from the Quickfix list"
                 local msg = string.format(
-                  "Contexto de archivos %s — %s: %s",
+                  "Context %s — %s: %s",
                   table.concat(refs, " "),
                   action,
                   table.concat(qf_details, " ; ")
@@ -652,86 +906,138 @@ return {
             end
           end
 
-          -- Fallback: recolectar todos los búferes de archivos reales abiertos en la sesión
-          for _, buf in ipairs(vim.api.nvim_list_bufs()) do
-            if vim.api.nvim_buf_is_loaded(buf) and vim.bo[buf].buflisted and vim.bo[buf].buftype == "" then
-              local name = vim.api.nvim_buf_get_name(buf)
-              if name ~= "" then
-                local rel = to_root_relative(name)
-                if not seen[rel] then
-                  seen[rel] = true
-                  table.insert(refs, "@" .. rel)
-                end
-              end
-            end
-          end
+          local visible_refs = collect_buffer_refs(true)
+          local all_refs = collect_buffer_refs(false)
 
-          if #refs == 0 then
-            vim.notify("No hay búferes de archivos ni lista Quickfix activa", vim.log.levels.WARN, {
+          if #all_refs == 0 then
+            vim.notify("No file buffers or active Quickfix list found", vim.log.levels.WARN, {
               title = "Antigravity",
             })
             return
           end
 
-          context_label = string.format("%d búferes abiertos", #refs)
-          vim.ui.input({
-            prompt = string.format("📚 Enviar %s (%s): ", context_label, table.concat(refs, " ")),
-          }, function(instruction)
-            if not instruction or vim.trim(instruction) == "" then
+          local function ask_and_send(selected_refs, label)
+            vim.ui.input({
+              prompt = string.format("📚 Send %s (%s): ", label, table.concat(selected_refs, " ")),
+            }, function(instruction)
+              if not instruction or vim.trim(instruction) == "" then
+                return
+              end
+              local msg = string.format("Considering %s: %s", table.concat(selected_refs, " "), vim.trim(instruction))
+              send_to_agy(msg)
+            end)
+          end
+
+          -- If all open buffers are already visible (and few), send directly
+          if #all_refs <= 3 and #all_refs == #visible_refs then
+            ask_and_send(all_refs, string.format("%d buffers", #all_refs))
+            return
+          end
+
+          local scopes = {}
+          if #visible_refs > 0 then
+            table.insert(scopes, {
+              id = "visible",
+              label = string.format("🪟 Visible split buffers only (%d files) — Recommended", #visible_refs),
+              refs = visible_refs,
+            })
+          end
+          table.insert(scopes, {
+            id = "pick_one",
+            label = "🎯 Pick a specific buffer",
+          })
+          table.insert(scopes, {
+            id = "all",
+            label = string.format("📚 All open buffers (%d files — higher token usage)", #all_refs),
+            refs = all_refs,
+          })
+
+          vim.ui.select(scopes, {
+            prompt = "📚 File scope for AGY:",
+            format_item = function(item)
+              return item.label
+            end,
+          }, function(choice)
+            if not choice then
               return
             end
-            local msg = string.format("Considerando los archivos %s: %s", table.concat(refs, " "), vim.trim(instruction))
-            send_to_agy(msg)
+            if choice.id == "pick_one" then
+              vim.ui.select(all_refs, { prompt = "🎯 Select file:" }, function(ref)
+                if ref then
+                  ask_and_send({ ref }, ref)
+                end
+              end)
+            else
+              ask_and_send(choice.refs, string.format("%d files", #choice.refs))
+            end
           end)
         end,
         mode = "n",
-        desc = "Enviar Quickfix o búferes abiertos a AGY",
+        desc = "Send Quickfix or buffers to AGY",
       },
 
-      -- 9. Flujos de Git con AGY (Code Review de git diff, mensaje de commit, análisis de conflictos)
+      -- 12. Git workflows with AGY (excludes lockfiles and uses ephemeral `-p` mode for Conventional Commit)
       {
         "<leader>ar",
         function()
           if not ensure_agy() then
             return
           end
-          vim.cmd("silent! wall")
+          save_all_safe()
 
+          local lock_excludes = "':(exclude)*lock*' ':(exclude)*.lock'"
           local actions = {
             {
-              label = "🔍 Code Review de cambios actuales (git diff)",
-              prompt = "Ejecuta `git status` y `git diff` (incluyendo staged) para revisar mis cambios actuales. Señala posibles bugs, regresiones, casos de borde o mejoras antes de hacer commit.",
+              mode = "interactive",
+              label = "🔍 Code Review of current changes (git diff without lockfiles)",
+              prompt = string.format(
+                "Run `git status -s` and `git diff HEAD -- . %s` to review my current changes. Concisely point out potential bugs, regressions, or edge cases before committing.",
+                lock_excludes
+              ),
             },
             {
-              label = "📝 Sugerir / redactar Conventional Commit",
-              prompt = "Analiza los cambios actuales en git (`git status` y `git diff`) y propón un mensaje de commit claro siguiendo Conventional Commits.",
+              mode = "ephemeral_commit",
+              label = "📝 Draft Conventional Commit (ephemeral: agy -p --effort low, 0 history)",
+              prompt = string.format(
+                "Run `git status -s` and `git diff HEAD -- . %s` and respond ONLY with a clear commit message following Conventional Commits (title and brief body if applicable), with no extra text.",
+                lock_excludes
+              ),
             },
             {
-              label = "🛠️ Resolver conflictos de merge actuales",
-              prompt = "Busca archivos con conflictos de merge en git (`git status`), analiza ambas ramas y ayúdame a resolverlos limpiamente.",
+              mode = "interactive",
+              label = "🛠️  Resolve current merge conflicts",
+              prompt = "Find files with merge conflicts (`git status -s`), analyze both branches, and help me resolve them cleanly.",
             },
             {
-              label = "📊 Explicar los últimos commits de la rama",
-              prompt = "Revisa los últimos 5 commits del repositorio (`git log -n 5 --stat`) y dame un resumen ejecutivo de qué cambió.",
+              mode = "ephemeral",
+              label = "📊 Summarize last 5 commits (ephemeral: agy -p --effort low)",
+              prompt = "Run `git log -n 5 --stat` and return a concise bulleted executive summary of what changed.",
             },
           }
 
           vim.ui.select(actions, {
-            prompt = "🔍 Acción de Git con Antigravity:",
+            prompt = "🔍 Git Action with Antigravity:",
             format_item = function(item)
               return item.label
             end,
           }, function(choice)
-            if choice then
+            if not choice then
+              return
+            end
+            if choice.mode == "ephemeral_commit" then
+              run_ephemeral_agy(choice.prompt, "AGY Conventional Commit", true)
+            elseif choice.mode == "ephemeral" then
+              run_ephemeral_agy(choice.prompt, "AGY Git Summary", false)
+            else
               send_to_agy(choice.prompt)
             end
           end)
         end,
         mode = "n",
-        desc = "Revisar Git Diff / Commit con AGY",
+        desc = "Git Review / Ephemeral Commit with AGY",
       },
 
-      -- 10. Selector interactivo de Slash Commands nativos de Antigravity CLI
+      -- 13. Extended interactive picker for native Antigravity CLI Slash Commands
       {
         "<leader>as",
         function()
@@ -746,58 +1052,82 @@ return {
           local context_suffix = ""
           if rel_file then
             if sel.is_visual then
-              context_suffix = string.format(
-                "en @%s (líneas %d a %d)%s",
-                rel_file,
-                sel.start_line,
-                sel.end_line,
-                format_snippet_hint(sel)
-              )
+              context_suffix = string.format("in @%s (lines %d to %d)", rel_file, sel.start_line, sel.end_line)
             else
-              context_suffix = string.format("en @%s", rel_file)
+              context_suffix = string.format("in @%s", rel_file)
             end
           end
 
           local slash_commands = {
             {
+              cmd = "/btw",
+              label = "💡 /btw      — Quick side question (does NOT enter history)",
+              needs_input = true,
+            },
+            {
               cmd = "/plan",
-              label = "🗺️  /plan     — Planificar paso a paso antes de escribir código",
-              needs_input = true,
-            },
-            {
-              cmd = "/boost",
-              label = "🔥 /boost    — Razonamiento profundo, múltiples perspectivas y verificación",
-              needs_input = true,
-            },
-            {
-              cmd = "/grill-me",
-              label = "🎯 /grill-me — Entrevista interactiva para alinear decisiones de diseño",
-              needs_input = true,
-            },
-            {
-              cmd = "/goal",
-              label = "🏁 /goal     — Ejecución exhaustiva hasta cumplir la meta por completo",
-              needs_input = true,
-            },
-            {
-              cmd = "/teamwork",
-              label = "🤝 /teamwork — Orquestar equipo de subagentes autónomos en paralelo",
-              needs_input = true,
-            },
-            {
-              cmd = "/learn",
-              label = "🧠 /learn    — Guardar aprendizaje o convención para futuras sesiones",
+              label = "🗺️  /plan     — Plan step by step before writing code",
               needs_input = true,
             },
             {
               cmd = "/compact",
-              label = "🧹 /compact  — Compactar y resumir el historial para liberar ventana de contexto",
+              label = "🧹 /compact  — Compact history to free up context window",
+              needs_input = false,
+            },
+            {
+              cmd = "/clear",
+              label = "✨ /clear    — Clear context and start a new task",
+              needs_input = false,
+            },
+            {
+              cmd = "/boost",
+              label = "🔥 /boost    — Deep reasoning, multiple perspectives, and verification",
+              needs_input = true,
+            },
+            {
+              cmd = "/grill-me",
+              label = "🎯 /grill-me — Interactive interview to align on design decisions",
+              needs_input = true,
+            },
+            {
+              cmd = "/goal",
+              label = "🏁 /goal     — Thorough execution until the goal is fully achieved",
+              needs_input = true,
+            },
+            {
+              cmd = "/teamwork",
+              label = "🤝 /teamwork — Orchestrate a team of autonomous subagents in parallel",
+              needs_input = true,
+            },
+            {
+              cmd = "/learn",
+              label = "🧠 /learn    — Save a learning or convention for future sessions",
+              needs_input = true,
+            },
+            {
+              cmd = "/resume",
+              label = "📜 /resume   — Resume a saved previous conversation",
+              needs_input = false,
+            },
+            {
+              cmd = "/usage",
+              label = "📊 /usage    — Check usage quota (5h / weekly)",
+              needs_input = false,
+            },
+            {
+              cmd = "/config",
+              label = "⚙️  /config   — Open interactive AGY configuration menu",
+              needs_input = false,
+            },
+            {
+              cmd = "/hooks",
+              label = "🪝 /hooks    — View and manage lifecycle hooks",
               needs_input = false,
             },
           }
 
           vim.ui.select(slash_commands, {
-            prompt = "⚡ Comando Slash de Antigravity:",
+            prompt = "⚡ Antigravity Slash Command:",
             format_item = function(item)
               return item.label
             end,
@@ -813,7 +1143,7 @@ return {
 
             local input_prompt = context_suffix ~= ""
                 and string.format("%s (%s): ", choice.cmd, context_suffix)
-              or string.format("%s -> Objetivo: ", choice.cmd)
+              or string.format("%s -> Goal: ", choice.cmd)
 
             vim.ui.input({ prompt = input_prompt }, function(instruction)
               if not instruction or vim.trim(instruction) == "" then
@@ -827,7 +1157,7 @@ return {
           end)
         end,
         mode = { "n", "x" },
-        desc = "Comandos Slash de AGY (/plan, /boost...)",
+        desc = "AGY Slash Commands (/plan, /btw...)",
       },
     },
   },

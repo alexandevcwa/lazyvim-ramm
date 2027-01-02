@@ -93,14 +93,17 @@ Para el funcionamiento completo de todos los módulos:
 |---|---|---|
 | `<leader>ag` | Normal / Terminal | Mostrar / Ocultar terminal **AGY Flotante** |
 | `<leader>av` | Normal / Terminal | Mostrar / Ocultar terminal **AGY en Split Lateral Derecho** |
-| `<leader>ae` | Normal / Visual | Editar selección o línea actual con instrucción en AGY |
+| `<leader>aA` | Normal / Terminal | Mostrar / Ocultar panel multi-agente **`agy agentview`** |
+| `<leader>ac` | Normal | Menú de sesiones AGY (`--continue`, `--resume`, `--mode accept-edits`, `--sandbox`, `--add-dir`, reiniciar raíz) |
+| `<leader>ae` | Normal / Visual | Editar selección o línea actual con instrucción en AGY (`-i` / *bracketed paste*) |
 | `<leader>aa` | Normal / Visual | Preguntar a AGY sobre la selección o línea actual |
+| `<leader>ab` | Normal / Visual | Consulta rápida **`/btw`** sobre selección o línea (**sin ensuciar el historial ni gastar contexto futuro**) |
 | `<leader>at` | Normal / Visual | Generar y ejecutar tests unitarios para la selección o función |
 | `<leader>af` | Normal | Enviar el archivo actual completo a AGY (con instrucción opcional) |
-| `<leader>ad` | Normal | Enviar diagnósticos LSP activos ordenados por severidad a AGY |
-| `<leader>aq` | Normal | Enviar elementos de la lista Quickfix o todos los búferes abiertos |
-| `<leader>ar` | Normal | Menú de flujos Git con AGY (*Code Review* de diff, *Conventional Commit*, conflictos) |
-| `<leader>as` | Normal / Visual | Selector interactivo de *Slash Commands* (`/plan`, `/boost`, `/grill-me`, `/goal`...) |
+| `<leader>ad` | Normal | Enviar diagnósticos LSP priorizados (filtra a `ERROR`/`WARN` si existen para ahorrar tokens) |
+| `<leader>aq` | Normal | Enviar Quickfix o elegir alcance de búferes (visibles en splits, específico o todos) |
+| `<leader>ar` | Normal | Menú Git con AGY (*Code Review* excluyendo lockfiles, *Conventional Commit* efímero con `agy -p --effort low`, conflictos, resumen) |
+| `<leader>as` | Normal / Visual | Selector interactivo de *Slash Commands* (`/btw`, `/plan`, `/compact`, `/clear`, `/boost`, `/grill-me`, `/goal`, `/teamwork`, `/learn`, `/resume`, `/usage`, `/config`, `/hooks`) |
 
 ### 🤖 Kiro CLI (`lua/plugins/kiro.lua`)
 Integración independiente de Antigravity. Usa una terminal flotante propia (`count = 2`) con `kiro-cli chat --trust-workspace` y muestra el indicador `🤖 Kiro` en Lualine mientras la sesión está activa.
